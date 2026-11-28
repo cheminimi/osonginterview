@@ -547,7 +547,7 @@ const CONFIG = {
   overSec: 30,          // '시간 초과' = 답변 기준 시간(꼬리질문은 1분) + 이만큼을 넘김 (결과 화면 주황 칩과 같은 기준)
   answerMax: 180,       // 답변 한 번 최대 (제시문은 아래 typeAnswerMax)
   typePrep: { passage: 300 },                  // (예전 흐름용) 질문 전 준비 시간 — 제시문·MMI 는 이제 모두 세트 흐름
-  mmiPrep: 120, mmiAnswer: 180,                // MMI 문항에 숙독·답변 시간이 비어 있을 때 (혼자 연습과 같음)
+  mmiPrep: 120, mmiAnswer: 480,                // MMI 문항에 숙독·답변 시간이 비어 있을 때 — 숙독 2분 · 답변 8분 (2026-11-29 사용자, 웹앱 TYPES.mmi 와 같게)
   preReadSec: 30,                              // 추가 제시문(pre) 읽는 시간 — 답변 시간에서 빼지 않음 (2026-11-28 사용자)
   typeAnswerMax: { passage: 300 },             // 제시문 답변은 5분까지
   prepMinAnswer: 120,   // 준비가 있는 질문은 '준비 + 이만큼' 남아 있을 때만 냄 (아니면 건너뜀)

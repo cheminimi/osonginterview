@@ -1,10 +1,12 @@
 import {
   db, collection, doc, addDoc, updateDoc, deleteDoc, writeBatch, serverTimestamp,
   $, $$, esc, toast, showError, typeBadge, TYPES, FIELDS, TRACKS,
-  deleteField, passageItems, passageReady, passageSchool, PASSAGE_MAX_ITEMS, univName
+  deleteField, passageItems, passageReady, passageSchool, PASSAGE_MAX_ITEMS, univName, mmiItems
 } from "./common.js";
 import { S, register, openModal, closeModal, readForm, lines, opt, ensureBank } from "./t-core.js";
-import { mathHtml, hasMath, MATH_INSERTS, MATH_HELP } from "./math.js";
+import { mathHtml, hasMath, MATH_INSERTS, MATH_HELP, richHtml } from "./math.js";
+// 표 넣기 단추가 커서 자리에 넣는 글 (제시문·MMI 제시문·추가 제시문) — `| … |` 줄은 표로 보임 (math.js richHtml)
+const TABLE_INS = "\n| 항목 | 값 |\n|  |  |\n";
 import { SEED_QUESTIONS } from "./seed-questions.js";
 import { savePersonal } from "./t-questions.js";
 
@@ -53,7 +55,7 @@ export function init(el) {
 const minTxt = (sec) => { const n = Math.round(Number(sec) || 0); const m = Math.floor(n / 60), r = n % 60; return m && r ? `${m}분 ${r}초` : m ? `${m}분` : `${r}초`; };
 const schoolsOf = () => [...new Set(S.bank.filter((q) => q.type === "passage").map((q) => univName(q.univ)).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ko"));
 const isOldPassage = (q) => q.type === "passage" && !String(q.univ || "").trim();
-const searchText = (q) => `${q.text}${q.passage}${(q.majors || []).join()}${q.univ || ""}${q.admission || ""}${q.topic || ""}${passageItems(q).map((x) => x.q).join()}${(q.followUps || []).join()}${q.intent || ""}`;
+const searchText = (q) => `${q.text}${q.passage}${(q.majors || []).join()}${q.univ || ""}${q.admission || ""}${q.topic || ""}${passageItems(q).map((x) => x.q + (x.pre || "")).join()}${(q.followUps || []).join()}${q.intent || ""}`;
 const seedMissing = () => { const have = new Set(S.bank.map((q) => q.seedId).filter(Boolean)); return SEED_QUESTIONS.filter((q) => !have.has(q.seedId)).length; };
 const noSpace = (s) => String(s || "").replace(/\s/g, "");
 const NEW_TAG = '<span class="bk-new">방금 추가</span>';
@@ -106,9 +108,11 @@ function render() {
       <div class="row"><span class="bk-grip" draggable="true" data-grip="${esc(q.id)}" title="끌어서 유형 바꾸기">⋮⋮</span><input type="checkbox" data-sel="${q.id}" ${sel.has(q.id) ? "checked" : ""} style="width:auto">
         ${typeBadge(q.type)}${q.type === "mmi" ? `<span class="badge mk-b">${mkOf(q)}</span>` : ""} <span class="badge">${esc(q.track || "공통")}</span>
         ${(q.majors || []).map((m) => `<span class="badge badge-gray">${esc(m)}</span>`).join(" ")}${fresh.has(q.id) ? NEW_TAG : ""}</div>
-      <div class="q-text pre" style="margin-top:6px">${hl(q.text)}</div>
-      ${q.passage ? `<details><summary class="muted">제시문 보기</summary><div class="pre ans">${esc(q.passage)}</div></details>` : ""}
-      <div class="q-meta">${q.intent ? `의도: ${esc(q.intent)} · ` : ""}${q.prepSec ? `준비 ${q.prepSec}초 · ` : ""}답변 ${q.answerSec ?? TYPES[q.type]?.answer}초</div>`}
+      ${q.type === "mmi" && mmiItems(q).length > 1
+        ? `<ol class="pb-items mm-items">${mmiItems(q).map((x) => `<li>${x.pre ? `<details class="mm-pre"><summary>추가 제시문 (이 문항 앞에 보여 줘요)</summary><div class="pre ans">${richHtml(x.pre, false)}</div></details>` : ""}${hl(x.q)}</li>`).join("")}</ol>`
+        : `<div class="q-text pre" style="margin-top:6px">${hl(q.text)}</div>`}
+      ${q.passage ? `<details><summary class="muted">제시문 보기</summary><div class="pre ans">${q.type === "mmi" ? richHtml(q.passage, false) : esc(q.passage)}</div></details>` : ""}
+      <div class="q-meta">${q.intent ? `의도: ${esc(q.intent)} · ` : ""}${q.type === "mmi" ? `문항 ${mmiItems(q).length}개 · ` : ""}${q.prepSec ? `준비 ${q.prepSec}초 · ` : ""}답변 ${q.answerSec ?? TYPES[q.type]?.answer}초${q.type === "mmi" && mmiItems(q).length > 1 ? " (문항 모두 합쳐서)" : ""}</div>`}
       ${q.followUps?.length ? `<ul class="follow">${q.followUps.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
       <div class="q-actions"><button class="btn-sm" data-edit="${q.id}">수정</button><button class="btn-sm btn-danger" data-rm="${q.id}">삭제</button></div>
     </div>`).join("") + "</div>";
@@ -150,12 +154,13 @@ function bindPills() {
   });
 }
 async function moveType(q, to) {
-  const from = q.type, had = "mmiKind" in q;
-  const back = { type: from, prepSec: q.prepSec ?? TYPES[from].prep, answerSec: q.answerSec ?? TYPES[from].answer, ...(had ? { mmiKind: q.mmiKind } : {}) };
-  const next = { type: to, prepSec: TYPES[to].prep, answerSec: TYPES[to].answer, ...(to === "mmi" ? { mmiKind: "상황" } : {}) };
+  const from = q.type, had = "mmiKind" in q, hadItems = Array.isArray(q.items);
+  const back = { type: from, prepSec: q.prepSec ?? TYPES[from].prep, answerSec: q.answerSec ?? TYPES[from].answer, ...(had ? { mmiKind: q.mmiKind } : {}), ...(hadItems ? { items: q.items } : {}) };
+  const next = { type: to, prepSec: TYPES[to].prep, answerSec: TYPES[to].answer, ...(to === "mmi" ? { mmiKind: "상황", items: mmiItems(q).length ? mmiItems(q) : [] } : {}) };
   const patch = async (vals, hasKind) => {
-    await updateDoc(doc(db, "questions", q.id), { ...vals, ...(hasKind ? {} : { mmiKind: deleteField() }) });
-    Object.assign(q, vals); if (!hasKind) delete q.mmiKind;
+    const noItems = !("items" in vals) && "items" in q;       // MMI 가 아닌 유형에는 문항 목록을 두지 않음
+    await updateDoc(doc(db, "questions", q.id), { ...vals, ...(hasKind ? {} : { mmiKind: deleteField() }), ...(noItems ? { items: deleteField() } : {}) });
+    Object.assign(q, vals); if (!hasKind) delete q.mmiKind; if (noItems) delete q.items;
     render();
   };
   try { await patch(next, to === "mmi"); }
@@ -276,7 +281,8 @@ function pickKind(k) {
 }
 function drawQuickMmi(box) {
   const k0 = mk || mkNew;
-  box.innerHTML = `<div class="bk-q orange"><div class="bk-qh"><span class="badge badge-orange">MMI</span><b>MMI 질문 넣기</b><span class="bk-sm">종류 고르고 제시문·질문만 — 시간은 기본값(준비 2분 · 답변 3분)</span></div>
+  box.innerHTML = `<div class="bk-q orange"><div class="bk-qh"><span class="badge badge-orange">MMI</span><b>MMI 질문 넣기</b><span class="bk-sm">종류 고르고 제시문·질문만 — 시간은 기본값(준비 2분 · 답변 3분)</span><div class="spacer"></div><button type="button" class="btn-sm" id="bqMulti">+ 문항 여러 개로 넣기</button></div>
+    <div class="bk-sm" style="margin:-4px 0 8px">질문을 1번·2번…으로 차례로 묻거나, 중간에 추가 제시문·표를 넣으려면 [+ 문항 여러 개로 넣기]를 눌러요 (제시문 면접과 같은 방식).</div>
     <div class="row" style="margin-bottom:10px;gap:8px"><b style="font-size:.88rem">종류</b><span class="mk-pick" id="bqKind">${MK.map((k) => `<button type="button" data-mkn="${k}" class="${k0 === k ? "on" : ""}">${k}</button>`).join("")}</span><span class="bk-sm">상황 = 겪을 만한 장면 · 인성 = 가치·윤리 판단 · 시사 = 기사·사회 문제</span></div>
     <div class="bk-mmi"><div class="field" style="margin:0"><label for="bqS">제시문 * <span class="muted" style="font-weight:500">(상황·사례·기사 글)</span></label><textarea id="bqS" placeholder="${esc(MK_PH[k0])}"></textarea></div>
       <div><div class="field" style="margin:0 0 8px"><label for="bqQ">질문 *</label><input id="bqQ" placeholder="${esc(MK_Q[k0])}" autocomplete="off"></div>
@@ -284,6 +290,7 @@ function drawQuickMmi(box) {
         <div class="bk-tm"><label class="bk-sm">준비 <input id="bqP" type="number" value="2" min="0" step="0.5">분</label><label class="bk-sm">답변 <input id="bqA" type="number" value="3" min="0.5" step="0.5">분</label>
           <select id="bqFd" style="width:auto" aria-label="계열">${fieldOpts()}</select><div class="spacer"></div><button type="button" class="btn-primary" id="bqAdd">추가</button></div></div></div></div>`;
   $$("[data-mkn]", box).forEach((b) => b.onclick = () => { mkNew = b.dataset.mkn; pickKind(mkNew); });
+  $("#bqMulti", box).onclick = () => edit(null, { type: "mmi", track: "공통", mmiKind: $("#bqKind .on", box)?.dataset.mkn || "상황", passage: $("#bqS", box).value, text: $("#bqQ", box).value });
   const secOf = (v) => (v === "" ? "" : Math.round(Number(v) * 60));
   $("#bqAdd", box).onclick = async () => {
     const S1 = $("#bqS", box), Q = $("#bqQ", box), F = $("#bqF", box);
@@ -309,7 +316,7 @@ function passageRow(q) {
     ${ready ? "" : `<div class="pb-warn">${old ? "예전 양식 — 부스·연습에서 쓰지 않아요. 학교·주제·문항·시간을 넣어 다시 저장하거나 지워 주세요."
       : "빈 칸이 있어 부스·연습에서 쓰지 않아요 — 학교·주제·제시문·문항·숙독·답변 시간을 모두 넣어 주세요."}</div>`}
     ${!old && its.length ? `<ol class="pb-items">${its.map((x) => `<li>${mathHtml(x.q)}</li>`).join("")}</ol>` : old ? `<div class="pre muted" style="margin-top:6px;font-size:.9rem">${esc(q.text || "")}</div>` : ""}
-    ${q.passage ? `<details><summary class="muted">제시문 보기</summary><div class="pre ans">${mathHtml(q.passage)}</div></details>` : ""}
+    ${q.passage ? `<details><summary class="muted">제시문 보기</summary><div class="pre ans">${richHtml(q.passage)}</div></details>` : ""}
     ${q.intent ? `<div class="q-meta">의도: ${esc(q.intent)}</div>` : ""}`;
 }
 
@@ -324,7 +331,10 @@ export function normalizeBank(d) {
     intent: String(d.intent || "").trim(),
     followUps: Array.isArray(d.followUps) ? d.followUps.map(String).filter(Boolean) : lines(d.followUps)
   };
-  if (type === "mmi") return { ...base, mmiKind: MK.includes(d.mmiKind) ? d.mmiKind : "상황" };
+  if (type === "mmi") {     // MMI: 문항 목록 [{ q, pre? }] (2026-11-28) — text 는 1번 문항 (예전 화면·부스가 읽는 칸)
+    const its = mmiItems(d).slice(0, PASSAGE_MAX_ITEMS);
+    return { ...base, mmiKind: MK.includes(d.mmiKind) ? d.mmiKind : "상황", items: its, text: its[0]?.q || base.text };
+  }
   if (type !== "passage") return base;
   // 제시문: 학교·전형·주제·문항 목록. 숙독·답변 시간은 기본값으로 채우지 않는다 (선생님이 반드시 넣음 — 비면 null)
   const items = passageItems(d).slice(0, PASSAGE_MAX_ITEMS);
@@ -342,8 +352,8 @@ export function splitOldPassageText(text) {
 
 const PASSAGE_ONLY = ["univ", "admission", "topic", "items"];
 // 큰 창 = [수정]과 [+ 제시문 추가]만. 유형 고르기 칸 없음 (제시문은 유형을 못 바꿈)
-function edit(q = null) {
-  const v = q || { type: "passage", track: "공통" };
+function edit(q = null, fresh0 = null) {
+  const v = q || fresh0 || { type: "passage", track: "공통" };
   const isP0 = v.type === "passage";
   // 예전 제시문을 열면 text 를 문항으로 나눠 넣어 주고, 시간 칸은 비워 둔다 (선생님이 새로 넣음)
   const old = isP0 && !!q && !String(v.univ || "").trim();
@@ -352,7 +362,7 @@ function edit(q = null) {
   const univs = [...new Set([...schoolsOf(), ...(S.interviews || []).map((x) => univName(x.univ)).filter(Boolean)])].sort((a, b) => a.localeCompare(b, "ko"));
   const adms = [...new Set([...S.bank.filter((x) => x.type === "passage").map((x) => String(x.admission || "").trim()), ...(S.interviews || []).map((x) => String(x.admission || "").trim())].filter(Boolean))].sort((a, b) => a.localeCompare(b, "ko"));
   const title = (t) => `${BT[t] || t} ${q ? "수정" : "추가"}`;
-  const hint = !q ? "제시문 질문을 넣는 칸이에요" : isP0 ? "제시문은 유형을 바꿀 수 없어요"
+  const hint = !q ? (isP0 ? "제시문 질문을 넣는 칸이에요" : "MMI 질문을 넣는 칸이에요") : isP0 ? "제시문은 유형을 바꿀 수 없어요"
     : `유형을 바꾸려면 오른쪽 '유형 바꾸기'에서 골라요<span class="bk-dragonly"> (목록의 ⋮⋮ 를 위 유형 단추에 끌어 놓아도 돼요)</span>`;
   const head = `<div class="row bk-mh"><span id="bmBadge">${typeBadge(v.type)}</span><span class="bk-sm">${hint}</span><div class="spacer"></div>
     ${isP0 ? "" : `<select id="bmType" aria-label="유형 바꾸기"><option value="">유형 바꾸기</option>${["document", "personality", "mmi"].map((k) => `<option value="${k}">${BT[k]}</option>`).join("")}</select>`}</div>`;
@@ -370,7 +380,8 @@ function edit(q = null) {
     <div class="field"><label>대상 학과 키워드 (쉼표 구분, 비우면 계열 전체)</label><input name="majors" value="${esc((v.majors || []).join(", "))}" placeholder="화학, 약학"></div>
     <div class="field"><label>제시문 *</label>
       <div class="mt-bar">${MATH_INSERTS.map(([t, c]) => `<button type="button" class="btn-sm" data-mins="${esc(c)}">${esc(t)}</button>`).join("")}
-        <span class="muted">수식은 <code>$ … $</code> 안에 — 아래 '수식 넣는 법'</span></div>
+        <button type="button" class="btn-sm" data-mins="${esc(TABLE_INS)}">표 넣기</button>
+        <span class="muted">수식은 <code>$ … $</code> 안에 — 아래 '수식 넣는 법' · 표는 <code>| 칸 | 칸 |</code> 줄 (첫 줄이 머리 줄)</span></div>
       <textarea name="passage" style="min-height:120px">${esc(v.passage)}</textarea>
       <div class="mt-prev"><span class="lab">미리 보기 — 학생에게 이렇게 보여요</span><div class="mt-out" id="pbPsgPrev"></div></div></div>
     <div class="field"><label>문항 * <span class="muted">— 부스·연습에서 1번부터 차례로 물어요 (최대 ${PASSAGE_MAX_ITEMS}개)</span></label>
@@ -396,11 +407,18 @@ function edit(q = null) {
     <input type="hidden" name="mmiKind" value="${kind0}">
     <input type="hidden" name="track" value="${esc(track0)}">
     <div class="field" data-mmi="1"><label>종류</label><span class="mk-pick" id="bmKind">${MK.map((k) => `<button type="button" data-mkm="${k}" class="${kind0 === k ? "on" : ""}">${k}</button>`).join("")}</span></div>
-    <div class="field" data-mmi="1"><label>제시문 * <span class="muted">(상황·사례·기사 글)</span></label><textarea name="passage" rows="4" placeholder="${esc(MK_PH[kind0])}">${esc(v.passage)}</textarea></div>
-    <div class="field"><label>질문 *</label><textarea name="text" rows="2" style="min-height:64px">${esc(v.text)}</textarea></div>
+    <div class="field" data-mmi="1"><label>제시문 * <span class="muted">(상황·사례·기사 글)</span></label>
+      <div class="mt-bar"><button type="button" class="btn-sm" data-tins="1">표 넣기</button><span class="muted">표는 <code>| 칸 | 칸 |</code> 줄을 이어 쓰면 돼요 (첫 줄이 머리 줄) · 마지막으로 누른 칸에 들어가요</span></div>
+      <textarea name="passage" rows="4" placeholder="${esc(MK_PH[kind0])}">${esc(v.passage)}</textarea>
+      <div class="mt-prev"><span class="lab">미리 보기 — 학생에게 이렇게 보여요</span><div class="mt-out" id="bmPsgPrev"></div></div></div>
+    <div class="field" data-nm="1"><label>질문 *</label><textarea name="text" rows="2" style="min-height:64px">${esc(v.text)}</textarea></div>
+    <div class="field" data-mmi="1"><label>문항 * <span class="muted">— 부스·연습에서 1번부터 차례로 물어요 (최대 ${PASSAGE_MAX_ITEMS}개 · 시간이 다 되면 뒤 문항은 건너뛰니, 꼭 물을 질문을 앞에)</span></label>
+      <div class="pb-ed" id="mmItems"></div>
+      <button type="button" class="btn-sm" id="mmAdd">+ 문항 추가</button>
+      <div class="rv-hint muted" style="font-size:.8rem;margin-top:4px">[+ 추가 제시문]은 그 문항을 묻기 바로 전에 새로 보여 줄 글이에요. 없는 문항은 비워 두면 돼요.</div></div>
     <div class="grid grid-2" style="gap:0 14px" data-mmi="1">
-      <div class="field"><label>준비 시간 (분)</label><input name="prepMin" type="number" min="0" step="0.5" inputmode="decimal"></div>
-      <div class="field"><label>답변 시간 (분)</label><input name="answerMin" type="number" min="0.5" step="0.5" inputmode="decimal"></div>
+      <div class="field"><label>숙독(준비) 시간 (분)</label><input name="prepMin" type="number" min="0" step="0.5" inputmode="decimal"><div class="muted" style="font-size:.8rem;margin-top:3px">제시문을 읽고 생각하는 시간</div></div>
+      <div class="field"><label>답변 시간 (분)</label><input name="answerMin" type="number" min="0.5" step="0.5" inputmode="decimal"><div class="muted" style="font-size:.8rem;margin-top:3px">1번부터 마지막 문항까지 모두 합쳐서</div></div>
     </div>
     <div class="field"><label>계열</label><div class="bm-chips" id="bmTrack">${FIELDS.map((f) => `<button type="button" data-tr="${esc(f)}" class="${track0 === f ? "on" : ""}">${esc(f)}</button>`).join("")}</div></div>
     <div class="field"><label>꼬리질문 <span class="muted">(한 줄에 하나 · 선택)</span></label><textarea name="followUps" rows="3">${esc((v.followUps || []).join("\n"))}</textarea></div>
@@ -417,6 +435,7 @@ function edit(q = null) {
   const box = $("#pbItems", body);
   const psgTa = $("textarea[name=passage]", body);
   let minutesToSec = () => {};   // MMI 분 칸 → 초
+  let mmItemsOf = () => [];      // MMI 문항 칸 → [{ q, pre? }]
   if (isP0) bindPassageEd();
   else bindAskEd();
 
@@ -437,7 +456,7 @@ function edit(q = null) {
     let lastTa = psgTa;
     function preview() {
       const pv = $("#pbPsgPrev", body);
-      if (pv) pv.innerHTML = psgTa.value.trim() ? mathHtml(psgTa.value) : '<span class="muted">제시문을 쓰면 여기에 보여요</span>';
+      if (pv) pv.innerHTML = psgTa.value.trim() ? richHtml(psgTa.value) : '<span class="muted">제시문을 쓰면 여기에 보여요</span>';
       $$("[data-it]", box).forEach((t) => { const d = $(`[data-prev="${t.dataset.it}"]`, box); if (d) { d.hidden = !hasMath(t.value); d.innerHTML = d.hidden ? "" : mathHtml(t.value); } });
     }
     psgTa.addEventListener("input", preview);
@@ -471,9 +490,55 @@ function edit(q = null) {
       $$("#bmType option", body).forEach((o) => { o.disabled = o.value === tp; });
     };
     const pM0 = () => (v.type === "mmi" ? minOf(v.prepSec ?? TYPES.mmi.prep) : null), aM0 = () => (v.type === "mmi" ? minOf(v.answerSec ?? TYPES.mmi.answer) : null);
+    // MMI 문항 칸: 1번·2번… [↑][↓][×] + 문항마다 [+ 추가 제시문] (그 문항 앞에 보여 줄 글 — 있는 문항만)
+    const textTa = $("textarea[name=text]", body);
+    let lastTa = psgTa;
+    const curMm = () => $$("[data-mq]", mmBox).map((t) => { const p = $(`[data-mp="${t.dataset.mq}"]`, mmBox); return { q: t.value, pre: p ? p.value : "", open: !!p }; });
+    const mmPreview = () => {
+      const pv = $("#bmPsgPrev", body);
+      if (pv) pv.innerHTML = psgTa.value.trim() ? richHtml(psgTa.value, false) : '<span class="muted">제시문을 쓰면 여기에 보여요</span>';
+      $$("[data-mp]", mmBox).forEach((t) => { const d = $(`[data-mpv="${t.dataset.mp}"]`, mmBox); if (d) { d.hidden = !t.value.includes("|"); d.innerHTML = d.hidden ? "" : richHtml(t.value, false); } });
+    };
+    const drawMm = (list) => {
+      mmBox.innerHTML = list.map((x, i) => `<div class="pb-row"><b>${i + 1}번</b><div class="pb-q">
+          ${x.open ? `<div class="mm-prebox"><span class="lab">추가 제시문 — ${i + 1}번을 묻기 바로 전에 보여 줘요</span><textarea data-mp="${i}" rows="3" placeholder="이 문항 앞에 새로 보여 줄 글 (표도 넣을 수 있어요)">${esc(x.pre || "")}</textarea><div class="mt-out mt-mini" data-mpv="${i}" hidden></div></div>` : ""}
+          <textarea data-mq="${i}" rows="2" placeholder="${i + 1}번 문항">${esc(x.q || "")}</textarea>
+          <button type="button" class="btn-sm mm-pre-btn" data-mpt="${i}">${x.open ? "추가 제시문 빼기" : "+ 추가 제시문"}</button></div>
+        <span class="pb-btns"><button type="button" class="btn-sm" data-up="${i}" ${i ? "" : "disabled"} aria-label="${i + 1}번 위로">↑</button><button type="button" class="btn-sm" data-dn="${i}" ${i < list.length - 1 ? "" : "disabled"} aria-label="${i + 1}번 아래로">↓</button><button type="button" class="btn-sm" data-x="${i}" aria-label="${i + 1}번 지우기">×</button></span></div>`).join("");
+      $("#mmAdd", body).disabled = list.length >= PASSAGE_MAX_ITEMS;
+      $$("[data-up]", mmBox).forEach((b) => b.onclick = () => { const l = curMm(), i = Number(b.dataset.up); [l[i - 1], l[i]] = [l[i], l[i - 1]]; drawMm(l); });
+      $$("[data-dn]", mmBox).forEach((b) => b.onclick = () => { const l = curMm(), i = Number(b.dataset.dn); [l[i + 1], l[i]] = [l[i], l[i + 1]]; drawMm(l); });
+      $$("[data-x]", mmBox).forEach((b) => b.onclick = () => { const l = curMm(); l.splice(Number(b.dataset.x), 1); drawMm(l.length ? l : [{ q: "" }]); });
+      $$("[data-mpt]", mmBox).forEach((b) => b.onclick = () => { const l = curMm(), i = Number(b.dataset.mpt); l[i] = l[i].open ? { q: l[i].q, pre: "", open: false } : { ...l[i], open: true }; drawMm(l); if (l[i].open) $(`[data-mp="${i}"]`, mmBox)?.focus(); });
+      $$("[data-mp]", mmBox).forEach((t) => { t.addEventListener("input", mmPreview); t.addEventListener("focus", () => { lastTa = t; }); });
+      mmPreview();
+    };
+    const mmBox = $("#mmItems", body);
+    const its0 = v.type === "mmi" ? mmiItems(v) : [];
+    drawMm(its0.length ? its0.map((x) => ({ q: x.q, pre: x.pre || "", open: !!x.pre })) : [{ q: v.type === "mmi" ? v.text || "" : "" }]);
+    $("#mmAdd", body).onclick = () => { const l = curMm(); if (l.length < PASSAGE_MAX_ITEMS) { drawMm([...l, { q: "" }]); $$("[data-mq]", mmBox).pop()?.focus(); } };
+    psgTa.addEventListener("input", mmPreview);
+    psgTa.addEventListener("focus", () => { lastTa = psgTa; });
+    $$("[data-tins]", body).forEach((b) => b.onclick = () => {
+      const t = lastTa && document.body.contains(lastTa) ? lastTa : psgTa;
+      const a = t.selectionStart ?? t.value.length, z = t.selectionEnd ?? a;
+      t.value = t.value.slice(0, a) + TABLE_INS + t.value.slice(z);
+      t.focus(); t.selectionStart = t.selectionEnd = a + TABLE_INS.length;
+      mmPreview();
+    });
+    mmItemsOf = () => curMm().map((x) => ({ q: x.q.trim(), ...(x.open && x.pre.trim() ? { pre: x.pre.trim() } : {}) })).filter((x) => x.q);
     applyType(v.type);
     const tSel = $("#bmType", body);
-    tSel.onchange = () => { if (tSel.value) applyType(tSel.value); tSel.value = ""; };
+    // 유형을 바꿀 때: MMI 로 가면 질문 칸의 글을 1번 문항으로, MMI 에서 나오면 1번 문항을 질문 칸으로 (칸이 비어 있을 때만)
+    tSel.onchange = () => {
+      const to = tSel.value, was = typeIn.value;
+      if (to && to !== was) {
+        if (to === "mmi" && !mmItemsOf().length && textTa.value.trim()) drawMm([{ q: textTa.value.trim() }]);
+        if (was === "mmi" && mmItemsOf().length) textTa.value = mmItemsOf()[0].q;
+        applyType(to);
+      }
+      tSel.value = "";
+    };
     $$("[data-mkm]", body).forEach((b) => b.onclick = () => {
       $$("[data-mkm]", body).forEach((x) => x.classList.toggle("on", x === b));
       $("input[name=mmiKind]", body).value = b.dataset.mkm;
@@ -500,13 +565,15 @@ function edit(q = null) {
       if (!(pm > 0) || !(am > 0)) return toast("숙독 시간과 답변 시간을 넣어 주세요.", "error");
       Object.assign(f, { items: its, prepSec: Math.round(pm * 60), answerSec: Math.round(am * 60) });
     } else if (f.type === "mmi") {
-      if (!f.passage || !f.text) return toast("제시문과 질문을 넣어 주세요", "error");
+      const its = mmItemsOf();
+      if (!f.passage || !its.length) return toast("제시문과 문항을 넣어 주세요", "error");
+      Object.assign(f, { items: its, text: its[0].q });
       minutesToSec(f);
     } else if (!f.text) return toast("질문을 넣어 주세요.", "error");
     delete f.prepMin; delete f.answerMin;
     const d = normalizeBank(f);
     // 제시문이 아닌 유형이면 제시문 칸을, MMI 가 아니면 종류 칸을 지운다
-    const clear = q && !isP ? Object.fromEntries(PASSAGE_ONLY.filter((k) => k in q).map((k) => [k, deleteField()])) : {};
+    const clear = q && !isP ? Object.fromEntries(PASSAGE_ONLY.filter((k) => k in q && !(k === "items" && d.type === "mmi")).map((k) => [k, deleteField()])) : {};
     if (q && d.type !== "mmi" && "mmiKind" in q) clear.mmiKind = deleteField();
     try {
       if (q) { await updateDoc(doc(db, "questions", q.id), { ...d, ...clear }); Object.keys(clear).forEach((k) => delete q[k]); Object.assign(q, d); }

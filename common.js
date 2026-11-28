@@ -773,9 +773,20 @@ export function recommendedModes(st) {
 //   univ(학교, 필수) · admission(전형) · topic(주제, 필수) · items [{ q }](문항, 순서 = 번호) · prepSec(숙독) · answerSec(답변, 세트 합)
 //   text 는 1번 문항과 같은 값(예전 화면 호환). 학교가 없는 예전 제시문은 부스·연습에서 쓰지 않는다
 export const PASSAGE_MAX_ITEMS = 10;
-/** 문항 목록 [{ q }] — 빈 문항은 뺀다 */
+/** 문항 목록 [{ q, pre? }] — 빈 문항은 뺀다 (pre 는 MMI 의 '문항 앞에 보여 줄 글', 제시문 유형은 쓰지 않음) */
 export function passageItems(q) {
-  return (Array.isArray(q?.items) ? q.items : []).map((x) => ({ q: String((x && typeof x === "object" ? x.q : x) || "").trim() })).filter((x) => x.q);
+  return (Array.isArray(q?.items) ? q.items : []).map((x) => {
+    const pre = String((x && typeof x === "object" && x.pre) || "").trim();
+    return { q: String((x && typeof x === "object" ? x.q : x) || "").trim(), ...(pre ? { pre } : {}) };
+  }).filter((x) => x.q);
+}
+/** MMI 문항 목록 [{ q, pre? }] (2026-11-28) — 제시문처럼 1번부터 차례로 묻는다. pre = 그 문항을 묻기 직전에 보여 줄 글(추가 제시문, 없으면 칸 없음)
+ *  items 가 없는 예전 MMI 는 text 한 줄을 문항 1개로 본다 */
+export function mmiItems(q) {
+  const its = passageItems(q);
+  if (its.length) return its;
+  const t = String(q?.text || "").trim();
+  return t ? [{ q: t }] : [];
 }
 /** 부스·연습에서 쓸 수 있는 제시문인지 (학교·주제·제시문·문항 1개 이상·숙독·답변 시간이 모두 있음) */
 export function passageReady(q) {

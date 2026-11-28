@@ -48,6 +48,36 @@ export function mathHtml(text) {
   return s.split(PART).map((part, i) => i % 2 ? texHtml(part) : esc(part.replace(/\\\$/g, "$"))).join("");
 }
 
+// ---------- 표 (2026-11-28) — 제시문 글 안에서 줄 머리와 끝이 `|` 인 줄이 이어지면 표로 그린다
+//   | 항목 | 2023년 | 2024년 |      ← 첫 줄 = 머리 줄(굵게)
+//   | 기증자 | 483명 | 397명 |
+// · `|---|---|` 같은 구분 줄은 있어도 되고(그리지 않음) 없어도 된다 · 칸 안의 수식은 math 가 켜져 있을 때만
+// · 모양은 줄 안 style 로 넣어서 화면마다 CSS 를 따로 두지 않아도 된다 (부스도 그대로 빌려 쓸 수 있게)
+const ROW = /^\s*\|.*\|\s*$/, SEP = /^\s*\|(\s*:?-{2,}:?\s*\|)+\s*$/;
+const TD = "border:1px solid #cfc9b8;padding:5px 10px;text-align:left;vertical-align:top";
+/** 글에 표(`| … |` 줄)가 있는지 */
+export const hasTable = (text) => String(text || "").split("\n").some((l) => ROW.test(l));
+const cellsOf = (line) => line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+function tableHtml(lines, inline) {
+  const rows = lines.filter((l) => !SEP.test(l)).map(cellsOf);
+  if (!rows.length) return "";
+  const n = Math.max(...rows.map((r) => r.length));
+  const tr = (r, tag, extra) => `<tr>${Array.from({ length: n }, (_, i) => `<${tag} style="${TD}${extra}">${inline(r[i] || "")}</${tag}>`).join("")}</tr>`;
+  return `<div class="psg-tblw" style="overflow-x:auto;white-space:normal;margin:6px 0"><table class="psg-tbl" style="border-collapse:collapse;font-size:.95em;line-height:1.5">`
+    + `<thead>${tr(rows[0], "th", ";background:rgba(0,0,0,.05);font-weight:700")}</thead><tbody>${rows.slice(1).map((r) => tr(r, "td", "")).join("")}</tbody></table></div>`;
+}
+/** 제시문 글 → HTML: 표(`| … |` 줄) + 수식(math 가 true 일 때) + 나머지는 글자 그대로. 줄바꿈 유지는 감싼 칸의 white-space 로 */
+export function richHtml(text, math = true) {
+  const s = String(text ?? ""), inline = math ? mathHtml : (t) => esc(t);
+  if (!hasTable(s)) return inline(s);
+  const out = []; let buf = [], tbl = [];
+  const flushT = () => { if (buf.length) { out.push(inline(buf.join("\n"))); buf = []; } };
+  const flushB = () => { if (tbl.length) { out.push(tableHtml(tbl, inline)); tbl = []; } };
+  s.split("\n").forEach((l) => { if (ROW.test(l)) { flushT(); tbl.push(l); } else { flushB(); buf.push(l); } });
+  flushT(); flushB();
+  return out.join("");
+}
+
 /** 기다리던 수식(.mt) 그리기 — loadMath 가 끝나면 저절로 부른다 */
 export function typesetMath(root = document) {
   if (!window.katex) return;

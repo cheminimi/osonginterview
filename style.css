@@ -1882,6 +1882,13 @@ body.nd .mt-out { white-space: pre-wrap; line-height: 1.9; overflow-x: auto; }
 body.nd .mt-mini { font-size: .9rem; background: #fff; border: 1px dashed var(--line); border-radius: 10px; padding: 4px 10px; margin-top: 4px; }
 body.nd .pb-q { flex: 1; min-width: 0; }
 body.nd .pb-q textarea { width: 100%; min-height: 52px; }
+/* MMI 문항 (2026-11-28): 문항마다 추가 제시문 칸 · 목록의 추가 제시문 접기 */
+body.nd .mm-prebox { background: var(--warn-bg, #fff6e5); border-radius: 10px; padding: 8px 10px; margin-bottom: 6px; }
+body.nd .mm-prebox .lab { display: block; font-size: .76rem; font-weight: 700; color: var(--warn, #9a6200); margin-bottom: 4px; }
+body.nd .pb-q .mm-pre-btn { margin-top: 4px; padding: 2px 10px; min-height: 0; font-size: .78rem; }
+body.nd .mm-items li { margin: 4px 0; white-space: pre-wrap; }
+body.nd .mm-items .mm-pre { margin: 2px 0 4px; font-size: .86rem; }
+body.nd .mm-items .mm-pre summary { color: var(--warn, #9a6200); font-weight: 600; cursor: pointer; }
 body.nd .mt-help { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 10px 14px; margin: 4px 0 14px; }
 body.nd .mt-help summary { cursor: pointer; font-weight: 700; font-size: .9rem; }
 body.nd .mt-help table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: .86rem; }

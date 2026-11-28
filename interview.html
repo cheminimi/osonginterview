@@ -65,6 +65,7 @@
   .p-steps span.done { background: #dfe8f6; color: var(--accent); } .p-steps span.now { background: var(--accent); color: #fff; } .p-steps span.skip { text-decoration: line-through; }
   .p-head { font-size: .86rem; color: var(--ink-2); } .p-head b { color: var(--ink); }
   .p-list { margin: 0; padding-left: 26px; line-height: 1.7; } .p-list li::marker { font-weight: 700; color: var(--accent); }
+  .p-pre { background: var(--warn-bg); border-radius: 12px; padding: 10px 12px; } .p-pre > b { font-size: .84rem; color: var(--warn); }
   .p-end { background: var(--warn-bg); color: var(--warn); border-radius: 12px; padding: 12px 14px; font-weight: 700; }
   .kind-pick .rec { font-size: .68rem; font-weight: 700; background: var(--lime, var(--ok-bg)); color: var(--black, var(--ok)); border-radius: 99px; padding: 1px 7px; vertical-align: 2px; }
 </style>
@@ -215,9 +216,9 @@
 <script type="app-module">
 import {
   db, requireRole, collection, doc, getDocs, addDoc, updateDoc, serverTimestamp, loadInterviewsFor, cachedCollection,
-  esc, $, toast, showError, TYPES, typeBadge, fmtSec, shuffle, icon, pmKindOf, passageReady, passageItems, passageSchool, univName
+  esc, $, toast, showError, TYPES, typeBadge, fmtSec, shuffle, icon, pmKindOf, passageReady, passageItems, passageSchool, univName, mmiItems
 } from "./common.js";
-import { mathHtml, speakText } from "./math.js";   // 제시문 수식 (2026-10-28)
+import { mathHtml, speakText, richHtml } from "./math.js";   // 제시문 수식 (2026-10-28)
 
 const { user, profile } = await requireRole("student");
 document.getElementById("logoutBtn").onclick = async () => {
@@ -275,7 +276,7 @@ if (!pool.length) {
 const settings = { count: Math.min(5, pool.length), follow: true, tts: hasTTS, stt: !!SR, timeScale: 1 };
 const KIND = {
   passage: { title: "제시문 면접", time: "학교별 · 문항 차례로" },
-  mmi: { title: "MMI", time: `상황 읽고 준비 ${TYPES.mmi.prep / 60}분 · 답변 ${TYPES.mmi.answer / 60}분` }
+  mmi: { title: "MMI", time: "제시문 읽고 · 문항 차례로" }
 };
 const kindPick = () => !isPm ? "" : `<div class="kind-pick">${["passage", "mmi"].map((k) => `
   <button type="button" class="${k === kind ? "on" : ""}" data-kind="${k}" ${pmPools[k].length ? "" : "disabled"}>
@@ -301,8 +302,18 @@ function schoolPick() {
       <button type="button" class="${settings.group === "" ? "on" : ""}" data-group=""><b>아무거나</b><span>모든 제시문 중 하나</span></button></div></div>`;
 }
 
+// MMI: 종류(상황·인성·시사) 고르기 — 질문이 있는 종류만, '아무거나' 포함 (2026-11-28)
+const MK = ["상황", "인성", "시사"];
+const mkOf = (q) => MK.includes(q.mmiKind) ? q.mmiKind : "상황";
+function mmiPick() {
+  const n = (k) => pool.filter((q) => mkOf(q) === k).length;
+  if (settings.mk == null || (settings.mk && !n(settings.mk))) settings.mk = "";
+  return `<div class="opt" style="display:block"><b>어떤 종류로 할까요?</b>
+    <div class="school-pick">${MK.filter(n).map((k) => `<button type="button" class="${settings.mk === k ? "on" : ""}" data-mk="${k}"><b>${k}</b><span>${n(k)}개</span></button>`).join("")}
+      <button type="button" class="${settings.mk === "" ? "on" : ""}" data-mk=""><b>아무거나</b><span>모든 MMI 중 하나</span></button></div></div>`;
+}
 function renderSetup() {
-if (mode === "passage") return renderPassageSetup();
+if (mode === "passage" || mode === "mmi") return renderPassageSetup();
 const timeText = mode === "passage" ? `준비 ${TYPES.passage.prep / 60}분 · 답변 ${TYPES.passage.answer / 60}분 기본 (문항별 설정 우선)`
   : mode === "mmi" ? `준비 ${TYPES.mmi.prep / 60}분 · 답변 ${TYPES.mmi.answer / 60}분 기본 (문항별 설정 우선)` : "유형별 기본 답변시간 사용";
 app.innerHTML = `
@@ -343,14 +354,17 @@ function renderPassageSetup() {
   <div class="card">
     <h1>${esc(MODE_LABEL.pm)}</h1>
     <p class="muted" style="margin:0">무엇을 연습할지 고르세요.</p>${kindPick()}
-    <p class="muted">제시문 ${pool.length}개 중에서 고른 학교·전형의 제시문 하나로 연습해요. 숙독 시간 동안 제시문과 문항을 읽고, 문항을 1번부터 차례로 답해요.
+    ${mode === "mmi" ? `<p class="muted">MMI ${pool.length}개 중에서 하나로 연습해요. 숙독 시간 동안 제시문을 읽고, 질문을 1번부터 차례로 답해요. 뒤 질문은 차례가 되어야 보여요 (중간에 추가 제시문이 나오기도 해요).
       시간은 선생님이 정한 숙독·답변 시간 그대로예요. 답변 시간은 모든 문항을 합친 시간이라, 다 되면 남은 문항은 건너뛰어요.</p>
-    ${schoolPick()}
+    ${mmiPick()}` : `<p class="muted">제시문 ${pool.length}개 중에서 고른 학교·전형의 제시문 하나로 연습해요. 숙독 시간 동안 제시문과 문항을 읽고, 문항을 1번부터 차례로 답해요.
+      시간은 선생님이 정한 숙독·답변 시간 그대로예요. 답변 시간은 모든 문항을 합친 시간이라, 다 되면 남은 문항은 건너뛰어요.</p>
+    ${schoolPick()}`}
     <div class="opt"><input type="checkbox" id="optFollow" ${settings.follow ? "checked" : ""}><div class="grow"><b>꼬리질문</b><div class="muted">마지막 문항까지 답하고 답변 시간이 1분 넘게 남으면 하나</div></div></div>
     <div class="opt"><input type="checkbox" id="optTts" ${hasTTS ? (settings.tts ? "checked" : "") : "disabled"}><div class="grow"><b>문항 읽어주기</b><div class="muted">${hasTTS ? "면접관처럼 문항을 소리로 들려줍니다 (제시문은 읽지 않아요)" : "이 브라우저는 지원하지 않아요"}</div></div></div>
     <div class="opt"><input type="checkbox" id="optStt" ${SR ? (settings.stt ? "checked" : "") : "disabled"}><div class="grow"><b>음성 받아쓰기</b><div class="muted">${SR ? "말한 내용이 자동으로 답변란에 기록됩니다 (마이크 권한 필요)" : "크롬/엣지에서만 지원돼요. 답변은 직접 입력하세요"}</div></div></div>
-    <div style="margin-top:18px"><button class="btn-primary btn-lg" id="start">제시문 면접 시작</button></div>
+    <div style="margin-top:18px"><button class="btn-primary btn-lg" id="start">${mode === "mmi" ? "MMI 면접 시작" : "제시문 면접 시작"}</button></div>
   </div>`;
+  document.querySelectorAll("[data-mk]").forEach((b) => b.onclick = () => { settings.mk = b.dataset.mk; renderSetup(); });
   document.querySelectorAll("[data-kind]").forEach((b) => b.onclick = () => {
     if (b.dataset.kind === kind || !pmPools[b.dataset.kind].length) return;
     kind = mode = b.dataset.kind; pool = pmPools[kind];
@@ -417,21 +431,30 @@ function save() {
 //       + 맨 위 passageSet { qid, univ, admission, topic, n, readSec, readUsedSec, answerSec, answerUsedSec, done, timeUp } — 부스 기록과 같은 모양
 const FOLLOW_MIN_LEFT = 60;           // 세트 끝 꼬리질문: 남은 답변 시간이 이 초 이상일 때만
 const TIME_UP_LINE = "시간이 다 돼서 여기까지 할게요.";
+// MMI (2026-11-28): 제시문 세트와 같은 흐름 — 숙독(제시문 + 1번 문항만) → 1번부터 한 문항씩 → 문항에 pre(추가 제시문)가 있으면 그 문항 화면에서 처음 보여 줌
+//   기록: items type "mmi" · pNo · pOf (pre 가 있던 문항은 pre 도), passageSet { type: "mmi", mmiKind, qid, n, readSec… } (univ·admission·topic 은 빈 글)
 let pset = null, phaseDone = false;
+const isM = () => pset?.type === "mmi";
+const psgHtml = (t) => isM() ? richHtml(t, false) : richHtml(t);          // 제시문: 표 + (제시문 유형만) 수식
+const qHtmlOf = (t) => isM() ? esc(t) : mathHtml(t);
+const setHead = () => isM() ? `<b>MMI</b> · ${esc(pset.rec.mmiKind)}` : `<b>${esc(passageSchool(pset.rec))}</b> · ${esc(pset.rec.topic)}`;
 async function beginPassage() {
-  const gs = schoolGroups();
-  const cand = settings.group ? (gs.find((g) => g.key === settings.group)?.list || pool) : pool;
-  const q = shuffle(cand)[0];
-  const qs = passageItems(q).map((x) => x.q);
-  pset = { src: q, q: qs, n: qs.length, used: 0, followNow: false,
-    rec: { qid: q.id, univ: univName(q.univ), admission: String(q.admission || "").trim(), topic: String(q.topic || "").trim(), n: qs.length,
-      readSec: Number(q.prepSec), readUsedSec: 0, answerSec: Number(q.answerSec), answerUsedSec: 0, done: false, timeUp: false } };
+  const mm = mode === "mmi";
+  const gs = mm ? [] : schoolGroups();
+  const cand = mm ? (settings.mk ? pool.filter((x) => mkOf(x) === settings.mk) : pool) : settings.group ? (gs.find((g) => g.key === settings.group)?.list || pool) : pool;
+  const q = shuffle(cand.length ? cand : pool)[0];
+  const its = mm ? mmiItems(q) : passageItems(q);
+  const qs = its.map((x) => x.q);
+  pset = { src: q, type: mm ? "mmi" : "passage", q: qs, pre: its.map((x) => (mm && x.pre) || ""), n: qs.length, used: 0, followNow: false,
+    rec: { qid: q.id, univ: mm ? "" : univName(q.univ), admission: mm ? "" : String(q.admission || "").trim(), topic: mm ? "" : String(q.topic || "").trim(), n: qs.length,
+      ...(mm ? { type: "mmi", mmiKind: mkOf(q) } : {}),
+      readSec: Number(q.prepSec ?? (mm ? TYPES.mmi.prep : 0)), readUsedSec: 0, answerSec: Number(q.answerSec ?? (mm ? TYPES.mmi.answer : 0)), answerUsedSec: 0, done: false, timeUp: false } };
   items = [];
   try {
     sessionRef = await addDoc(collection(db, "sessions"), {
       studentUid: user.uid, studentName: profile.name || "", studentNo: profile.studentNo,
       major: depts.join(", "), track: profile.track || "",
-      mode: "passage", modeLabel: MODE_LABEL.passage, status: "in_progress",
+      mode: pset.type, modeLabel: MODE_LABEL[pset.type], status: "in_progress",
       items, passageSet: pset.rec, startedAt: serverTimestamp(), updatedAt: serverTimestamp()
     });
   } catch (e) {
@@ -439,19 +462,20 @@ async function beginPassage() {
     $("#start").disabled = false;
     return;
   }
-  readPhase();
+  if (pset.rec.readSec > 0) readPhase(); else askItem(0);
 }
 const saveSet = () => { if (!sessionRef) return Promise.resolve(); return updateDoc(sessionRef, { passageSet: pset.rec, updatedAt: serverTimestamp() }).catch((e) => console.warn("passageSet", e)); };
 function readPhase() {
   const r = pset.rec;
   app.innerHTML = `${progressBar()}
     <div class="card stack">
-      <div class="row"><span class="phase">숙독 시간 · 답변 ${fmtSec(r.answerSec)}</span> ${typeBadge("passage")}</div>
-      <div class="p-head"><b>${esc(passageSchool(r))}</b> · ${esc(r.topic)}</div>
+      <div class="row"><span class="phase">숙독 시간 · 답변 ${fmtSec(r.answerSec)}</span> ${typeBadge(pset.type)}</div>
+      <div class="p-head">${setHead()}</div>
       <div class="timer-wrap"><div class="ring" id="ring"></div>
-        <div class="muted">제시문과 문항을 읽고 생각을 정리하세요. 다 읽었으면 [다 읽었어요]를 누르세요. 시간이 다 되면 1번 문항으로 넘어가요.</div></div>
-      <div class="passage">${mathHtml(pset.src.passage)}</div>
-      <div><b>문항</b><ol class="p-list">${pset.q.map((x) => `<li>${mathHtml(x)}</li>`).join("")}</ol></div>
+        <div class="muted">${isM() ? `제시문을 읽고 생각을 정리하세요. ${pset.n > 1 ? `질문은 ${pset.n}개이고, 2번부터는 차례가 되면 보여요. ` : ""}` : "제시문과 문항을 읽고 생각을 정리하세요. "}다 읽었으면 [다 읽었어요]를 누르세요. 시간이 다 되면 1번 문항으로 넘어가요.</div></div>
+      <div class="passage">${psgHtml(pset.src.passage)}</div>
+      ${isM() ? (pset.pre[0] ? "" : `<div><b>1번 문항</b><div class="pre">${esc(pset.q[0])}</div></div>`)
+        : `<div><b>문항</b><ol class="p-list">${pset.q.map((x) => `<li>${mathHtml(x)}</li>`).join("")}</ol></div>`}
       <div><label>메모</label><textarea id="memo" placeholder="핵심 개념, 답변 순서, 근거…"></textarea></div>
       <div class="row"><div class="spacer"></div><button class="btn-primary" id="next">다 읽었어요 · 1번 시작</button></div>
     </div>`;
@@ -468,11 +492,12 @@ function readPhase() {
 // k번 문항 (0부터). 세트 시계는 pset.used 에서 이어서 셈
 function askItem(k) {
   const r = pset.rec, text = pset.q[k];
-  const it = { source: pset.src.source || "bank", qid: pset.src.id, type: "passage", text, pNo: k + 1, pOf: pset.n, answerSec: r.answerSec,
+  const it = { source: pset.src.source || "bank", qid: pset.src.id, type: pset.type, text, pNo: k + 1, pOf: pset.n, answerSec: r.answerSec,
     ...(k === 0 ? { passage: pset.src.passage || "", prepSec: r.readSec, prepUsedSec: r.readUsedSec, prepMemo: pset.memo || "" } : {}),
+    ...(pset.pre[k] ? { pre: pset.pre[k] } : {}),
     followUp: "", answer: "", usedSec: 0, followAnswer: "", followUsedSec: 0 };
   items.push(it); idx = k;
-  setAnswerScreen(it, false, `${k + 1}번 문항입니다. ${text}`);
+  setAnswerScreen(it, false, isM() ? `${pset.pre[k] ? "추가 제시문을 읽고 답해 주세요. " : ""}${text}` : `${k + 1}번 문항입니다. ${text}`);
 }
 // 답변 화면 (문항 · 꼬리질문 공용). 남은 답변 시간 = 세트 답변 시간 − 이미 쓴 시간
 function setAnswerScreen(it, isFollow, say) {
@@ -480,9 +505,11 @@ function setAnswerScreen(it, isFollow, say) {
   const qText = isFollow ? it.followUp : it.text;
   app.innerHTML = `${progressBar()}
     <div class="card stack">
-      <div class="row"><span class="phase">${isFollow ? "꼬리질문" : `${it.pNo}번 문항 · ${it.pNo}/${pset.n}`} · 답변 시간 ${fmtSec(r.answerSec)} (문항 모두 합쳐서)</span> ${typeBadge("passage")}</div>
-      <div class="question pre">${mathHtml(qText)}</div>
-      <details><summary class="muted">제시문 다시 보기</summary><div class="passage" style="margin-top:8px">${mathHtml(pset.src.passage)}</div></details>
+      <div class="row"><span class="phase">${isFollow ? "꼬리질문" : `${it.pNo}번 문항 · ${it.pNo}/${pset.n}`} · 답변 시간 ${fmtSec(r.answerSec)} (문항 모두 합쳐서)</span> ${typeBadge(pset.type)}</div>
+      ${!isFollow && it.pre ? `<div class="p-pre"><b>추가 제시문</b><div class="passage" style="margin-top:6px">${psgHtml(it.pre)}</div></div>` : ""}
+      <div class="question pre">${qHtmlOf(qText)}</div>
+      <details><summary class="muted">제시문 다시 보기</summary><div class="passage" style="margin-top:8px">${psgHtml(pset.src.passage)}</div>
+        ${items.filter((x) => x.pre && (isFollow || x !== it)).map((x) => `<div class="muted" style="margin:8px 0 4px">추가 제시문 (${x.pNo}번)</div><div class="passage">${psgHtml(x.pre)}</div>`).join("")}</details>
       ${pset.memo ? `<details><summary class="muted">내 메모</summary><div class="pre" style="margin-top:6px">${esc(pset.memo)}</div></details>` : ""}
       <div class="timer-wrap"><div class="ring" id="ring"></div>
         <div><div class="muted">남은 답변 시간이에요. 다 되면 그 자리에서 끝나고 남은 문항은 건너뛰어요.</div>
@@ -719,19 +746,20 @@ function reviewPhase() {
   app.innerHTML = `${progressBar()}
     <div class="card stack">
       <h1>수고했어요!</h1>
-      ${pset ? `<div class="p-head"><b>${esc(passageSchool(pset.src))}</b> · ${esc(pset.src.topic || "")}<br>
+      ${pset ? `<div class="p-head">${setHead()}<br>
         숙독 ${fmtSec(pset.rec.readUsedSec)} / ${fmtSec(pset.rec.readSec)} · 답변 ${fmtSec(pset.rec.answerUsedSec)} / ${fmtSec(pset.rec.answerSec)} · 문항 ${pset.n}개 중 ${items.filter((x) => x.answer).length}개 답변${pset.rec.timeUp ? " · 시간이 다 돼서 마침" : ""}</div>` : ""}
       <p class="muted">받아쓰기가 틀린 부분은 고쳐도 됩니다. 단, 내용을 새로 덧붙이진 마세요 — 실제로 말한 답변이 피드백 대상이에요.</p>
       ${items.map((it, i) => `
         <div class="q-item">
           <div class="row">${typeBadge(it.type)} <span class="muted">${it.pNo ? `${it.pNo}번 · ${fmtSec(it.usedSec)}${it.timeUp ? ' <span class="badge badge-orange">시간 끝에서 끊김</span>' : ""}`
             : `Q${i + 1} · ${it.usedSec}초 / ${it.answerSec}초 ${it.usedSec > it.answerSec ? '<span class="badge badge-red">시간 초과</span>' : ""}`}</span></div>
-          <div class="q-text" style="margin:6px 0">${it.pNo ? mathHtml(it.text) : esc(it.text)}</div>
+          ${it.pre ? `<details style="margin-top:6px"><summary class="muted">추가 제시문</summary><div class="passage" style="margin-top:6px">${psgHtml(it.pre)}</div></details>` : ""}
+          <div class="q-text pre" style="margin:6px 0">${it.pNo ? qHtmlOf(it.text) : esc(it.text)}</div>
           ${basisOf(it) ? `<div class="basis-box">${icon("note", 17)}<span><b>생기부 근거</b> · ${esc(basisOf(it))}</span></div>` : ""}
           <textarea data-i="${i}" data-f="answer">${esc(it.answer)}</textarea>
           ${it.followUp ? `<div style="margin:8px 0 4px"><b>꼬리질문</b> ${esc(it.followUp)}</div><textarea data-i="${i}" data-f="followAnswer">${esc(it.followAnswer)}</textarea>` : ""}
         </div>`).join("")}
-      ${skipped.map((q, k) => `<div class="q-item"><div class="row">${typeBadge("passage")} <span class="muted">${items.length + k + 1}번 · 시간이 다 돼서 못 했어요</span></div><div class="q-text muted" style="margin-top:6px">${mathHtml(q)}</div></div>`).join("")}
+      ${skipped.map((q, k) => `<div class="q-item"><div class="row">${typeBadge(pset.type)} <span class="muted">${items.length + k + 1}번 · 시간이 다 돼서 못 했어요</span></div><div class="q-text muted pre" style="margin-top:6px">${qHtmlOf(q)}</div></div>`).join("")}
       ${items.some(basisOf) ? '<p class="muted" style="margin:0">근거는 답을 다 한 뒤에만 보여요. 내 답이 생기부 내용을 잘 담았는지 비교해 보세요.</p>' : ""}
       <div class="grid grid-2">
         <div><label>잘한 점</label><textarea id="good" placeholder="예: 두괄식으로 결론부터 말했다"></textarea></div>

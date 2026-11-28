@@ -3,7 +3,7 @@
 // 칸이 없는 옛 기록은 그 줄·상자만 숨긴다. 기준 숫자는 booth.html 의 SPEED·GAZE·KW·QUICK 과 같게 맞춘다.
 // aiReport(부스가 자동으로 만든 AI 피드백)와 aiFeedback(선생님이 붙여 넣는 칸)은 서로 다른 칸 — 여기서는 aiReport 만 다룬다.
 import { db, doc, getDoc, esc, fmtSec } from "./common.js";
-import { mathHtml } from "./math.js";   // 제시문 수식 (2026-10-28)
+import { mathHtml, richHtml } from "./math.js";   // 제시문 수식 (2026-10-28) · 표 (2026-11-28)
 const qTxt = (it) => it?.type === "passage" ? mathHtml(it.text || "") : esc(it?.text || "");
 
 const SPEED = { low: 250, high: 330 };                         // 분당 글자 수 참고 범위
@@ -28,7 +28,7 @@ const gzCls = (p) => (p >= GAZE.ok ? "good" : p >= GAZE.mid ? "note" : "bad");
 const gzSumCls = (p) => (p >= GAZE.ok ? "ok" : p >= GAZE.mid ? "mid" : "bad");
 const fillerList = (f) => Object.entries(f && typeof f === "object" ? f : {}).filter(([, n]) => num(n) != null);
 const topFillers = (f, min = 3) => fillerList(f).filter(([, n]) => n >= min).sort((a, b) => b[1] - a[1]).slice(0, 3);
-const typeLabelOf = (it) => it.slot === "opening" ? "첫 질문" : it.slot === "closing" ? "마지막 질문" : it.pNo ? `제시문 ${it.pNo}번` : it.source === "personal" ? "내 생기부"
+const typeLabelOf = (it) => it.slot === "opening" ? "첫 질문" : it.slot === "closing" ? "마지막 질문" : it.pNo ? `${it.type === "mmi" ? "MMI" : "제시문"} ${it.pNo}번` : it.source === "personal" ? "내 생기부"
   : it.type === "passage" ? "제시문" : it.type === "mmi" ? "MMI" : it.type === "personality" ? "인성" : "학생부 공통";
 
 // ---------------- AI 피드백 (aiReport) ----------------
@@ -205,7 +205,8 @@ function itemCard(s, it, i, { teacher, itemExtra }) {
   return `<article class="bv-card bv-q">
     <div class="bv-qn">${esc(head)}${it.timeUp ? `<span class="bv-cut">시간 끝에서 끊김</span>` : ""}</div>
     <div class="bv-qt">${qTxt(it)}</div>
-    ${it.passage && !set ? `<details class="bv-psg"><summary>제시문 보기</summary><div class="bv-ans">${mathHtml(it.passage)}</div></details>` : ""}
+    ${it.passage && !set ? `<details class="bv-psg"><summary>제시문 보기</summary><div class="bv-ans">${richHtml(it.passage, it.type === "passage")}</div></details>` : ""}
+    ${it.pre ? `<details class="bv-psg"><summary>추가 제시문 (이 문항 앞에 보여 줌)</summary><div class="bv-ans">${richHtml(it.pre, false)}</div></details>` : ""}
     ${chips(it.m, it.usedSec, set ? null : it.answerSec, it.gaze)}
     ${ansBox(it.answer)}
     ${s.sttOff ? "" : kwBlock(it.keywords, it.questionKeys)}${gzTip(it.gaze)}
@@ -229,12 +230,13 @@ function passageHead(s, group) {
   t.push(`${n}문항 중 ${answered}`);
   if (timeUp) t.push("시간 끝");
   const psg = group.find((it) => it.passage)?.passage;
-  return `<section class="bv-card bv-pset"><div class="bv-pset-h"><span class="bv-ptag">제시문</span>${school ? `<b>${esc(school)}</b>` : ""}${ps?.topic ? `<span>${esc(ps.topic)}</span>` : ""}</div>
+  const mm = first.type === "mmi";      // MMI 세트 (2026-11-28): 학교·주제 대신 종류(상황·인성·시사)
+  return `<section class="bv-card bv-pset"><div class="bv-pset-h"><span class="bv-ptag">${mm ? "MMI" : "제시문"}</span>${mm ? (ps?.mmiKind ? `<b>${esc(ps.mmiKind)}</b>` : "") : `${school ? `<b>${esc(school)}</b>` : ""}${ps?.topic ? `<span>${esc(ps.topic)}</span>` : ""}`}</div>
     <p class="bv-pset-t">${esc(t.join(" · "))}</p>
-    ${psg ? `<details class="bv-psg"><summary>제시문 보기</summary><div class="bv-ans">${mathHtml(psg)}</div></details>` : ""}</section>`;
+    ${psg ? `<details class="bv-psg"><summary>제시문 보기</summary><div class="bv-ans">${richHtml(psg, !mm)}</div></details>` : ""}</section>`;
 }
-const missedRows = (from, to) => Array.from({ length: Math.max(0, to - from) }, (_, k) =>
-  `<article class="bv-card bv-q bv-miss"><div class="bv-qn">제시문 ${from + k + 1}번</div><div class="muted">답변 시간이 다 돼서 묻지 못했어요</div></article>`).join("");
+const missedRows = (from, to, mm = false) => Array.from({ length: Math.max(0, to - from) }, (_, k) =>
+  `<article class="bv-card bv-q bv-miss"><div class="bv-qn">${mm ? "MMI" : "제시문"} ${from + k + 1}번</div><div class="muted">답변 시간이 다 돼서 묻지 못했어요</div></article>`).join("");
 /** 문항 카드 목록 — 제시문 세트는 머리 + 1·2·3번 + 묻지 못한 문항으로 묶음. 그 밖의 질문은 지금처럼 */
 function itemCards(s, items, opts) {
   let html = "";
@@ -246,7 +248,7 @@ function itemCards(s, items, opts) {
     const group = items.slice(i, j + 1);
     html += passageHead(s, group) + group.map((g, k) => itemCard(s, g, i + k, opts)).join("");
     const ps = s.passageSet && (!s.passageSet.qid || s.passageSet.qid === it.qid) ? s.passageSet : null;
-    html += missedRows(group[group.length - 1].pNo, num(ps?.n) || num(it.pOf) || 0);
+    html += missedRows(group[group.length - 1].pNo, num(ps?.n) || num(it.pOf) || 0, it.type === "mmi");
     i = j;
   }
   return html;

@@ -7,7 +7,7 @@ import { S, myName, myRoles } from "./t-core.js";
 import { openStudent } from "./t-students.js";
 
 const WIDE = window.matchMedia("(min-width: 721px)");
-const RV_OPEN_HOUR = 18;          // 학생 후기는 면접 당일 18시부터
+const RV_OPEN_HOUR = 12;          // 학생 후기는 면접 당일 12시부터 (2026-11-29, 예전 18시)
 const st = { key: "", stops: [], iv: {}, rv: [], onChange: null, timer: null };
 const dayOf = (k) => { const d = new Date(); d.setDate(d.getDate() + k); return isoDay(d); };
 
@@ -56,7 +56,7 @@ function pillOf(x, hero) {
   if (x.day === "tomorrow") return hero ? "" : c("ln", "-");
   if (x.k === "ann") return x.r === "pass" ? c("ok", `합격${x.at ? " " + hhmm(x.at) : ""}`) : x.r === "fail" ? c("gr", "불합격") : c("gr", "아직");
   if (x.rv) return `<button type="button" class="${hero ? "ta-p" : "ta-b"} ok" data-tarv="${esc(x.rv)}">후기 씀</button>`;
-  return new Date().getHours() >= RV_OPEN_HOUR ? c("ln", "후기 아직") : c("ln", "18시부터 후기");
+  return new Date().getHours() >= RV_OPEN_HOUR ? c("ln", "후기 아직") : c("ln", "12시부터 후기");
 }
 const lineText = (list) => [univs(list, "ann").length ? `<span class="ta-dot ann"></span>1차 발표 ${esc(names(univs(list, "ann")))}` : "",
   univs(list, "iv").length ? `<span class="ta-dot iv"></span>면접 ${esc(names(univs(list, "iv")))}` : ""].filter(Boolean).join(" · ");

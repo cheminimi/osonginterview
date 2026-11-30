@@ -202,6 +202,8 @@ export function applyHead(tab = S.curTab) {
   const p = document.getElementById("askPill");
   if (p) p.onclick = () => switchTab("schedule");
 }
+/** 검토를 기다리는 연습: 제출됨 · 피드백 없음 · '검토 안 함'으로 넘기지 않음 (2026-11-29 — 검토는 꼭 하지 않아도 됨, reviewSkip 은 선생님이 한 번에 정리할 때 남김) */
+export const reviewWaiting = (s) => s.status === "submitted" && !s.reviewedAt && !s.reviewSkip;
 export function setDot(sel, n) { const el = $(sel); if (el) el.textContent = n ? String(n) : ""; }
 
 export function switchTab(tab) {

@@ -46,7 +46,7 @@ export const TYPES = {
   document: { label: "학생부 기반", color: "blue", prep: 0, answer: 90 },
   passage: { label: "제시문", color: "violet", prep: 600, answer: 420 },
   personality: { label: "기본 인성", color: "green", prep: 0, answer: 60 },
-  mmi: { label: "MMI", color: "orange", prep: 120, answer: 180 }
+  mmi: { label: "MMI", color: "orange", prep: 120, answer: 480 }   // 숙독 2분 · 답변 8분 (2026-11-29)
 };
 // 운영 원본의 '기본 트랙' 값
 export const TRACKS = ["학생부 기반", "기본 인성", "학생부+기본 인성", "담임 기본지도"];

@@ -70,8 +70,8 @@ export function qaText(r) {
 }
 const qList = (r) => [...qaOf(r).map((x) => "Q " + (x.q || "")), ...String(r.questions || "").split("\n")].map((x) => x.trim()).filter(Boolean).join(" · ");
 
-// 학생 화면과 같은 기준: 면접 당일 저녁 6시부터 후기를 쓸 수 있다
-const RV_OPEN_HOUR = 18;
+// 학생 화면과 같은 기준: 면접 당일 낮 12시부터 후기를 쓸 수 있다 (2026-11-29, 예전 저녁 6시)
+const RV_OPEN_HOUR = 12;
 const reviewOpen = (iv) => {
   const d = iv.date ? isoDay(iv.date) : "", today = isoDay();
   return !!d && (d < today || (d === today && new Date().getHours() >= RV_OPEN_HOUR));

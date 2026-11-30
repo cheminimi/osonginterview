@@ -288,7 +288,7 @@ export async function openStudent(no) {
           <div class="spacer"></div><button class="btn-sm" id="toQ">예상질문 관리 →</button></div>
         ${sess.length ? sess.slice(0, 8).map((x) => `<div class="q-item clickable" data-sid="${x.id}" style="cursor:pointer">
           <b>${esc(x.modeLabel)}</b> <span class="muted">${fmtDate(x.startedAt)} · ${(x.items || []).length}문항</span>
-          ${x.status !== "submitted" ? '<span class="badge badge-gray">미완료</span>' : x.reviewedAt ? '<span class="badge badge-green">검토 완료</span>' : '<span class="badge badge-orange">검토 대기</span>'}</div>`).join("") : '<div class="muted">연습 기록 없음</div>'}
+          ${x.status !== "submitted" ? '<span class="badge badge-gray">미완료</span>' : x.reviewedAt ? '<span class="badge badge-green">검토 완료</span>' : '<span class="badge badge-gray">검토 안 함</span>'}</div>`).join("") : '<div class="muted">연습 기록 없음</div>'}
       </div>
     </details>
 

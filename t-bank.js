@@ -281,7 +281,7 @@ function pickKind(k) {
 }
 function drawQuickMmi(box) {
   const k0 = mk || mkNew;
-  box.innerHTML = `<div class="bk-q orange"><div class="bk-qh"><span class="badge badge-orange">MMI</span><b>MMI 질문 넣기</b><span class="bk-sm">종류 고르고 제시문·질문만 — 시간은 기본값(준비 2분 · 답변 3분)</span><div class="spacer"></div><button type="button" class="btn-sm" id="bqMulti">+ 문항 여러 개로 넣기</button></div>
+  box.innerHTML = `<div class="bk-q orange"><div class="bk-qh"><span class="badge badge-orange">MMI</span><b>MMI 질문 넣기</b><span class="bk-sm">종류 고르고 제시문·질문만 — 시간은 기본값(준비 2분 · 답변 8분)</span><div class="spacer"></div><button type="button" class="btn-sm" id="bqMulti">+ 문항 여러 개로 넣기</button></div>
     <div class="bk-sm" style="margin:-4px 0 8px">질문을 1번·2번…으로 차례로 묻거나, 중간에 추가 제시문·표를 넣으려면 [+ 문항 여러 개로 넣기]를 눌러요 (제시문 면접과 같은 방식).</div>
     <div class="row" style="margin-bottom:10px;gap:8px"><b style="font-size:.88rem">종류</b><span class="mk-pick" id="bqKind">${MK.map((k) => `<button type="button" data-mkn="${k}" class="${k0 === k ? "on" : ""}">${k}</button>`).join("")}</span><span class="bk-sm">상황 = 겪을 만한 장면 · 인성 = 가치·윤리 판단 · 시사 = 기사·사회 문제</span></div>
     <div class="bk-mmi"><div class="field" style="margin:0"><label for="bqS">제시문 * <span class="muted" style="font-weight:500">(상황·사례·기사 글)</span></label><textarea id="bqS" placeholder="${esc(MK_PH[k0])}"></textarea></div>

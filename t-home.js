@@ -8,7 +8,7 @@
 // 한 번에 한 쪽만 DOM에 들어가므로 id 가 겹치지 않는다.
 // 너비가 바뀌면 matchMedia 로 한 번만 다시 그린다(리스너는 모듈당 1개, 구독은 건드리지 않음).
 import { $, $$, esc, icon, isoDay, fmtDay, fmtDate, dday, nextInterview, toDate, initials, announceFailed } from "./common.js";
-import { S, register, rerender, myName, myRoles, switchTab, setDot, opt, applyHead, pqWaitStudents } from "./t-core.js";
+import { S, register, rerender, myName, myRoles, switchTab, setDot, opt, applyHead, pqWaitStudents, reviewWaiting } from "./t-core.js";
 import { openStudent } from "./t-students.js";
 import { openMeetingForm, recordWrittenFor } from "./t-meetings.js";
 import { mountRecButtons } from "./t-record.js";
@@ -61,7 +61,7 @@ function collect() {
     .filter((m) => m.planned && !recordWrittenFor(m) && (!me || (m.teachers || []).includes(me)) && (m.date || "") <= today)
     .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
 
-  const pending = S.sessions.filter((x) => x.status === "submitted" && !x.reviewedAt);
+  const pending = S.sessions.filter(reviewWaiting);   // 할 일 줄에만 (빨간 숫자에는 안 셈 — 검토는 꼭 하지 않아도 됨)
 
   const need = (S.needMine || []).filter((b) => ACTIVE(b.status))
     .sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
@@ -103,7 +103,7 @@ function render() {
   if (!root) return;
   watchAnnounce(() => { render(); refreshPopup(); });
   const d = collect();
-  setDot("#todayDot", WIDE.matches ? d.need.length + d.noRecord.length : d.need.length + d.pending.length);
+  setDot("#todayDot", WIDE.matches ? d.need.length + d.noRecord.length : d.need.length);
   S.homeHead = () => {
     const line = `${d.now.getMonth() + 1}월 ${d.now.getDate()}일 ${WEEK[d.now.getDay()]}요일${d.mine.length ? ` · 담당 학생 ${d.mine.length}명` : ""}`;
     const who = d.me ? d.me + " 선생님" : S.ctx.isAdmin ? "관리자님" : "선생님";
@@ -274,7 +274,7 @@ function wideHtml({ me, now, mine, scope, todayAll, noRecord, pending, need, mis
           <div class="ticks" aria-hidden="true">${ticks.slice(0, 30).map((x) => `<i class="${x ? "" : "o"}"></i>`).join("")}</div>` : '<div class="ticks empty" aria-hidden="true"></div>'}
         <div class="trio">
           <button type="button" class="${noRecord.length ? "warn" : ""}" data-go="meetings"><b>${noRecord.length}</b><small>기록 안 쓴 면접</small></button>
-          <button type="button" class="${pending.length ? "warn" : ""}" data-go="review"><b id="pendingDot">${pending.length}</b><small>검토 대기 연습</small></button>
+          <button type="button" data-go="review"><b id="pendingDot">${pending.length}</b><small>검토 안 한 연습</small></button>
           <button type="button" data-go="schedule"><b>${missing.length}</b><small>일정 없는 차수</small></button>
         </div>
       </section>
@@ -320,8 +320,7 @@ function renderRows(scope) {
   const me = myName();
   const kw = ($("#hSearch", root)?.value || "").trim();
   const noRec = (s) => !S.meetings.some((m) => m.studentNo === s.studentNo && !m.planned);
-  const waitingFb = (s) => S.meetings.some((m) => m.studentNo === s.studentNo && m.planned && !recordWrittenFor(m))
-    || S.sessions.some((x) => x.studentNo === s.studentNo && x.status === "submitted" && !x.reviewedAt);
+  const waitingFb = (s) => S.meetings.some((m) => m.studentNo === s.studentNo && m.planned && !recordWrittenFor(m));   // 연습 검토는 꼭 하지 않아도 돼서 뺌 (2026-11-29)
   const noSched = (s) => BOOK_STAGES.some((sg) => {
     const ts = stageTeachers(s, sg.key);
     if (!ts.length || (me && !ts.includes(me))) return false;
@@ -413,8 +412,8 @@ function narrowHtml({ me, now, todayAll, noRecord, pending, need, missing, pqWai
       ${todoRow("note", noRecord.length, "r", "기록을 쓰지 않은 면접",
         noRecord.length ? noRecord.slice(0, 3).map((m) => `${dayOnly(m.date)} ${esc(nameOf(m.studentNo) || m.name || "")}`).join(" · ") : "모두 썼어요",
         "쓰기", "meetings")}
-      ${todoRow("mic", pending.length, "w", "검토를 기다리는 연습 답변",
-        pending.length ? "한 줄 피드백만 써도 학생에게 바로 보여요" : "밀린 검토가 없어요",
+      ${todoRow("mic", pending.length, "", "검토 안 한 연습 답변",
+        pending.length ? "꼭 하지 않아도 돼요 · 한 줄만 써도 학생에게 보여요" : "검토 안 한 연습이 없어요",
         "보기", "review", "pendingDot")}
       ${pqRowHtml(pqWait)}
       ${todoRow("calendar", missing.length, "b", "일정을 아직 안 잡은 차수",

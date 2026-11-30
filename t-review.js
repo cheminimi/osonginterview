@@ -1,7 +1,7 @@
 import {
-  db, doc, updateDoc, deleteDoc, serverTimestamp, $, $$, esc, toast, showError, copyText, fmtDate, typeBadge, CRITERIA
+  db, doc, updateDoc, deleteDoc, writeBatch, confirmBox, serverTimestamp, $, $$, esc, toast, showError, copyText, fmtDate, typeBadge, CRITERIA
 } from "./common.js";
-import { S, register, rerender, openModal, closeModal, opt, myRoles, loadAllSessions, RECENT_DAYS, setDot } from "./t-core.js";
+import { S, register, rerender, openModal, closeModal, opt, myRoles, loadAllSessions, RECENT_DAYS, setDot, reviewWaiting } from "./t-core.js";
 import { feedbackPrompt } from "./prompts.js";
 import { queueNotify } from "./notify.js";
 import { isBoothSession, boothViewHtml, refreshAiReport, aiReportMaybeComing, replaceAiReport } from "./booth-view.js";
@@ -12,12 +12,13 @@ export function init(el) {
   root = el;
   root.innerHTML = `
     <div class="toolbar">
-      <select id="rStatus"><option value="pending">검토 대기</option><option value="done">검토 완료</option><option value="progress">미완료</option><option value="">전체</option></select>
+      <select id="rStatus"><option value="pending">검토 안 함</option><option value="done">검토 완료</option><option value="skip">넘김</option><option value="progress">미완료</option><option value="">전체</option></select>
       <select id="rStudent"></select>
       <label class="inline-check"><input type="checkbox" id="rMine"> 내 담당 학생만</label>
       <div class="spacer"></div>
+      <button type="button" class="btn-sm" id="rSkipAll" hidden></button>
     </div>
-    <p class="muted" style="margin-top:0">학생이 스스로 한 말하기 연습(타이머 모의면접) 기록입니다. 선생님 누구나 피드백할 수 있습니다.</p>
+    <p class="muted" style="margin-top:0">학생이 스스로 한 말하기 연습(타이머 모의면접) 기록입니다. 선생님 누구나 피드백할 수 있고, <b>꼭 검토하지 않아도 돼요.</b></p>
     <div id="rScope"></div>
     <div class="card table-wrap"><table>
       <thead><tr><th>제출</th><th>학생</th><th>유형</th><th>문항</th><th>시간 초과</th><th>상태</th><th>검토</th></tr></thead>
@@ -29,24 +30,49 @@ export function init(el) {
 function render() {
   const cur = $("#rStudent", root).value;
   $("#rStudent", root).innerHTML = opt(S.students.map((s) => [s.studentNo, `${s.studentNo} ${s.name}`]), cur, "전체 학생");
-  const pending = S.sessions.filter((s) => s.status === "submitted" && !s.reviewedAt).length;
+  const pending = S.sessions.filter(reviewWaiting).length;
   const pd = $("#pendingDot"); if (pd) pd.textContent = String(pending);   // 오늘 화면의 숫자 칸 (0 도 그대로 보인다)
   const st = $("#rStatus", root).value, no = $("#rStudent", root).value, mine = $("#rMine", root).checked;
   $("#rScope", root).innerHTML = S.sessionsScope === "all" ? "" : `<div class="notice row" style="padding:8px 12px"><span>최근 ${RECENT_DAYS}일 안에 제출된 연습만 표시 중이에요.${st === "progress" || st === "" ? " <b>미완료</b> 연습은 불러와야 보여요." : ""}</span><div class="spacer"></div><button class="btn-sm" id="rLoadAll">이전 기록·미완료까지 불러오기</button></div>`;
   $("#rLoadAll", root)?.addEventListener("click", async (e) => { e.target.disabled = true; try { await loadAllSessions(); } catch (err) { showError(err, "연습 기록 불러오기"); e.target.disabled = false; } });
   const mineSet = new Set(S.students.filter((s) => myRoles(s).length).map((s) => s.studentNo));
   const list = S.sessions.filter((s) => (!no || s.studentNo === no) && (!mine || mineSet.has(s.studentNo)) && (
-    !st || (st === "pending" && s.status === "submitted" && !s.reviewedAt) || (st === "done" && s.reviewedAt) || (st === "progress" && s.status !== "submitted")));
+    !st || (st === "pending" && reviewWaiting(s)) || (st === "done" && s.reviewedAt) || (st === "skip" && skipped(s)) || (st === "progress" && s.status !== "submitted")));
+  // 쌓인 것 한 번에 정리: 지금 보이는(학생·내 담당 거르기 그대로) '검토 안 함' 연습을 '넘김'으로 — 학생 화면은 그대로 '제출함', 나중에 열어 피드백을 쓰면 '검토 완료'
+  const waitList = S.sessions.filter((s) => (!no || s.studentNo === no) && (!mine || mineSet.has(s.studentNo)) && reviewWaiting(s));
+  const sk = $("#rSkipAll", root);
+  sk.hidden = !waitList.length; sk.textContent = `검토 안 한 연습 ${waitList.length}개 한 번에 정리`;
+  sk.onclick = () => skipAll(waitList, sk);
   if (!list.length) { $("#rBody", root).innerHTML = `<tr><td colspan="7" class="empty">해당하는 기록이 없습니다.</td></tr>`; return; }
   $("#rBody", root).innerHTML = list.map((s) => {
     const over = (s.items || []).filter((i) => i?.usedSec > i?.answerSec).length;
     return `<tr class="clickable" data-id="${s.id}"><td class="nowrap">${fmtDate(s.submittedAt || s.startedAt)}</td>
       <td class="nowrap">${esc(s.studentNo)} <b>${esc(s.studentName)}</b></td><td>${isBoothSession(s) ? '<span class="badge badge-blue">부스</span> ' : ""}${esc(s.modeLabel)}</td>
       <td>${(s.items || []).filter((i) => i?.answer).length}/${(s.items || []).length}</td><td>${over || "-"}</td>
-      <td>${s.status !== "submitted" ? '<span class="badge badge-gray">미완료</span>' : s.reviewedAt ? '<span class="badge badge-green">검토 완료</span>' : '<span class="badge badge-orange">검토 대기</span>'}</td>
+      <td>${s.status !== "submitted" ? '<span class="badge badge-gray">미완료</span>' : s.reviewedAt ? '<span class="badge badge-green">검토 완료</span>' : skipped(s) ? '<span class="badge badge-gray">넘김</span>' : '<span class="badge badge-gray">검토 안 함</span>'}</td>
       <td class="muted">${esc(s.reviewedBy || "")}</td></tr>`;
   }).join("");
   $$("tr[data-id]", root).forEach((tr) => tr.onclick = () => openReview(tr.dataset.id));
+}
+
+const skipped = (s) => s.status === "submitted" && !s.reviewedAt && !!s.reviewSkip;
+async function skipAll(list, btn) {
+  if (!list.length) return;
+  if (!await confirmBox({ title: `검토 안 한 연습 ${list.length}개를 정리할까요?`, what: "목록과 할 일에서 빠져요.",
+    note: "학생에게는 알림이 가지 않고 '제출함'으로 그대로 보여요. '넘김'에서 다시 열어 피드백을 쓸 수 있어요.", yes: "정리하기" })) return;
+  btn.disabled = true;
+  const by = S.ctx.profile?.name || S.ctx.user.email;
+  try {
+    for (let i = 0; i < list.length; i += 400) {
+      const part = list.slice(i, i + 400), b = writeBatch(db);
+      part.forEach((s) => b.update(doc(db, "sessions", s.id), { reviewSkip: true, reviewSkipBy: by, reviewSkipAt: serverTimestamp() }));
+      await b.commit();
+      part.forEach((s) => Object.assign(s, { reviewSkip: true, reviewSkipBy: by }));
+    }
+    toast(`${list.length}개를 정리했어요.`);
+  } catch (e) { showError(e, "한 번에 정리"); }
+  btn.disabled = false;
+  rerender();
 }
 
 export function openReview(id) {

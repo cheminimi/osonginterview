@@ -2423,7 +2423,7 @@ export function openStudentRecord(rec, pqs, { onCard = null } = {}) {
       const rows = s.rows.filter((r) => r.g === g);
       return `<details class="rv-fy" data-y="${s.key}|${g || "etc"}" id="rvy-${s.key}-${g || "etc"}" open><summary class="rv-yr"><span class="rv-yrchip">${g ? g + "학년" : "기타"}</span><span class="ar"></span></summary><div class="rv-yin">${rows.map((r) => ent(s, r)).join("")}</div></details>`;
     }).join("");
-    return `<details class="rv-card-s${s.key === "attend" ? " small" : ""}" data-s="${s.key}" id="rvs-${s.key}" open><summary class="rv-sech"><span class="rv-dot d-${s.key}"></span><h3>${esc(VIEW_TITLE[s.key] || s.title)}</h3><span class="ar"></span></summary><div class="rv-sin">${body}</div></details>`;
+    return `<details class="rv-card-s${s.key === "attend" ? " small" : ""}" data-s="${s.key}" id="rvs-${s.key}" open><summary class="rv-sech"><span class="rv-dot d-${s.key}"></span><h3>${esc(VIEW_TITLE[s.key] || s.title)}</h3><span class="ar"></span></summary><div class="rv-cin">${body}</div></details>`;
   }).join("");
   $("#rvTocL", ov).innerHTML = secs.map((s) => {
     const ys = s.key === "attend" ? [] : yearsOf(s);

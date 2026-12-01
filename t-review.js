@@ -12,7 +12,7 @@ export function init(el) {
   root = el;
   root.innerHTML = `
     <div class="toolbar">
-      <select id="rStatus"><option value="pending">검토 안 함</option><option value="done">검토 완료</option><option value="skip">넘김</option><option value="progress">미완료</option><option value="">전체</option></select>
+      <select id="rStatus"><option value="pending">검토 안 함</option><option value="done">검토 완료</option><option value="skip">확인</option><option value="progress">미완료</option><option value="">전체</option></select>
       <select id="rStudent"></select>
       <label class="inline-check"><input type="checkbox" id="rMine"> 내 담당 학생만</label>
       <div class="spacer"></div>
@@ -38,10 +38,10 @@ function render() {
   const mineSet = new Set(S.students.filter((s) => myRoles(s).length).map((s) => s.studentNo));
   const list = S.sessions.filter((s) => (!no || s.studentNo === no) && (!mine || mineSet.has(s.studentNo)) && (
     !st || (st === "pending" && reviewWaiting(s)) || (st === "done" && s.reviewedAt) || (st === "skip" && skipped(s)) || (st === "progress" && s.status !== "submitted")));
-  // 쌓인 것 한 번에 정리: 지금 보이는(학생·내 담당 거르기 그대로) '검토 안 함' 연습을 '넘김'으로 — 학생 화면은 그대로 '제출함', 나중에 열어 피드백을 쓰면 '검토 완료'
+  // 쌓인 것 한 번에 정리: 지금 보이는(학생·내 담당 거르기 그대로) '검토 안 함' 연습을 '확인'으로(reviewSkip) — 학생 화면은 그대로 '제출함', 나중에 열어 피드백을 쓰면 '검토 완료'
   const waitList = S.sessions.filter((s) => (!no || s.studentNo === no) && (!mine || mineSet.has(s.studentNo)) && reviewWaiting(s));
   const sk = $("#rSkipAll", root);
-  sk.hidden = !waitList.length; sk.textContent = `검토 안 한 연습 ${waitList.length}개 한 번에 정리`;
+  sk.hidden = !waitList.length; sk.textContent = `검토 안 한 연습 ${waitList.length}개 한 번에 확인`;
   sk.onclick = () => skipAll(waitList, sk);
   if (!list.length) { $("#rBody", root).innerHTML = `<tr><td colspan="7" class="empty">해당하는 기록이 없습니다.</td></tr>`; return; }
   $("#rBody", root).innerHTML = list.map((s) => {
@@ -49,7 +49,7 @@ function render() {
     return `<tr class="clickable" data-id="${s.id}"><td class="nowrap">${fmtDate(s.submittedAt || s.startedAt)}</td>
       <td class="nowrap">${esc(s.studentNo)} <b>${esc(s.studentName)}</b></td><td>${isBoothSession(s) ? '<span class="badge badge-blue">부스</span> ' : ""}${esc(s.modeLabel)}</td>
       <td>${(s.items || []).filter((i) => i?.answer).length}/${(s.items || []).length}</td><td>${over || "-"}</td>
-      <td>${s.status !== "submitted" ? '<span class="badge badge-gray">미완료</span>' : s.reviewedAt ? '<span class="badge badge-green">검토 완료</span>' : skipped(s) ? '<span class="badge badge-gray">넘김</span>' : '<span class="badge badge-gray">검토 안 함</span>'}</td>
+      <td>${s.status !== "submitted" ? '<span class="badge badge-gray">미완료</span>' : s.reviewedAt ? '<span class="badge badge-green">검토 완료</span>' : skipped(s) ? '<span class="badge badge-gray" title="피드백 없이 확인만 한 연습">확인</span>' : '<span class="badge badge-gray">검토 안 함</span>'}</td>
       <td class="muted">${esc(s.reviewedBy || "")}</td></tr>`;
   }).join("");
   $$("tr[data-id]", root).forEach((tr) => tr.onclick = () => openReview(tr.dataset.id));
@@ -58,8 +58,8 @@ function render() {
 const skipped = (s) => s.status === "submitted" && !s.reviewedAt && !!s.reviewSkip;
 async function skipAll(list, btn) {
   if (!list.length) return;
-  if (!await confirmBox({ title: `검토 안 한 연습 ${list.length}개를 정리할까요?`, what: "목록과 할 일에서 빠져요.",
-    note: "학생에게는 알림이 가지 않고 '제출함'으로 그대로 보여요. '넘김'에서 다시 열어 피드백을 쓸 수 있어요.", yes: "정리하기" })) return;
+  if (!await confirmBox({ title: `검토 안 한 연습 ${list.length}개를 피드백 없이 확인할까요?`, what: "목록과 할 일에서 빠져요.",
+    note: "학생에게는 알림이 가지 않고 '제출함'으로 그대로 보여요. '확인'에서 다시 열어 피드백을 쓸 수 있어요.", yes: "확인하기" })) return;
   btn.disabled = true;
   const by = S.ctx.profile?.name || S.ctx.user.email;
   try {
@@ -69,7 +69,7 @@ async function skipAll(list, btn) {
       await b.commit();
       part.forEach((s) => Object.assign(s, { reviewSkip: true, reviewSkipBy: by }));
     }
-    toast(`${list.length}개를 정리했어요.`);
+    toast(`${list.length}개를 확인했어요.`);
   } catch (e) { showError(e, "한 번에 정리"); }
   btn.disabled = false;
   rerender();

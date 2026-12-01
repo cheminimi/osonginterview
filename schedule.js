@@ -537,7 +537,9 @@ export function mountSchedule(root, opts) {
     const b0 = booking;
     const canPickStudent = !isStudent && !b0;
     // 선생님은 모든 학생에게 제안할 수 있음 — 담당 차수가 아니면 '추가 지도'(상대 = 나)만 (2026-11-27)
-    const canExtra = !isStudent && !!me && me !== "관리자";
+    // (2026-11-30) 관리자는 추가 지도를 맡을 선생님을 골라서 잡을 수 있음 (선생님 계정은 그대로 '나'만)
+    const extraNames = !isAdmin ? [] : [...new Set([...(opts.getStaff?.() || []).map((t) => t.name), me].filter((n) => n && n !== "관리자"))].sort((a, b) => a.localeCompare(b, "ko"));
+    const canExtra = !isStudent && (isAdmin ? extraNames.length > 0 : !!me && me !== "관리자");
     const stuList = isStudent ? [opts.student] : students().filter((s) => isAdmin || canExtra || BOOK_STAGES.some((sg) => stageTeachers(s, sg.key).includes(me)));
     if (!isStudent && !stuList.length) return toast("배정된 담당 학생이 없습니다. (관리자는 모든 학생 가능)", "error");
     let sNo = b0?.studentNo || studentNo || (isStudent ? opts.student.studentNo : "");
@@ -550,6 +552,8 @@ export function mountSchedule(root, opts) {
         <div class="field"><label>날짜 *</label><input type="date" name="date" value="${esc(b0?.date || date || isoDay())}" required></div>
         <div class="field"><label>칸 (교시) *</label><select name="block">${st.cfg.blocks.map((x) => `<option value="${x.key}" ${x.key === (b0?.block || block) ? "selected" : ""}>${esc(x.label)} (${x.start}–${x.end})</option>`).join("")}</select></div>
       </div>
+      ${isAdmin && !b0 ? `<div class="field" id="bkExtraF" hidden><label>추가 지도 선생님 *</label><select name="extraT">
+        <option value="">— 선생님 선택 —</option>${extraNames.map((n) => `<option value="${esc(n)}" ${n === me ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></div>` : ""}
       <div class="field" id="bkWithF" hidden><label>함께할 선생님</label><select name="with"></select><div id="bkWithHint" class="sc-stage-hint" hidden></div></div>
       <div class="field"><label>시간 *</label><div id="bkSlots" class="sc-slots"></div></div>
       <div class="field"><label>장소</label><select name="room"></select>
@@ -583,7 +587,7 @@ export function mountSchedule(root, opts) {
         const off = ts.length && busyStage(sg.key);
         const allowed = ts.length && !off && (isStudent || isAdmin || ts.includes(me));
         return `<option value="${sg.key}" ${allowed ? "" : "disabled"} ${sg.key === want ? "selected" : ""}>${sg.label}${ts.length ? ` · ${ts.join(", ")}` : " (배정 없음)"}${off ? " (이 시간 불가)" : ""}</option>`;
-      }).join("") + (isStudent ? "" : `<option value="4" ${canExtra || (b0 && Number(b0.stage) === 4) ? "" : "disabled"} ${want === 4 ? "selected" : ""}>추가 지도${canExtra ? ` · ${esc(me)}` : " (교사 계정만)"}</option>`);
+      }).join("") + (isStudent ? "" : `<option value="4" ${canExtra || (b0 && Number(b0.stage) === 4) ? "" : "disabled"} ${want === 4 ? "selected" : ""}>추가 지도${isAdmin && canExtra ? " · 선생님 고르기" : canExtra ? ` · ${esc(me)}` : " (교사 계정만)"}</option>`);
       let moved = null;
       if (sel.selectedOptions[0]?.disabled) {
         const ok = [...sel.options].find((o) => !o.disabled);
@@ -632,10 +636,11 @@ export function mountSchedule(root, opts) {
       hint.hidden = !moved;
       hint.innerHTML = moved ? `${esc(busy[0])} 선생님이 이 시간에 안 돼서 <b>${esc(moved)} 선생님만</b> 골라 두었어요. 두 분이 따로 면접해도 돼요.` : "";
     }
+    const fillExtra = () => { const box = $("#bkExtraF", body); if (box) box.hidden = Number(f("stage").value) !== 4; };
     // 이 일정에 들어갈 선생님 (시간 변경 제안은 원래 일정 그대로)
     function pickTeachers(s, stageN) {
       if (b0) return [...(b0.teachers || [])];
-      if (stageN === 4) return canExtra ? [me] : [];
+      if (stageN === 4) { if (!canExtra) return []; if (!isAdmin) return [me]; const v = f("extraT")?.value; return v ? [v] : []; }
       const ts = s ? stageTeachers(s, stageN) : [];
       const v = f("with")?.value;
       return stageN === 3 && ts.length > 1 && v && v !== "*" && ts.includes(v) ? [v] : ts;
@@ -678,6 +683,7 @@ export function mountSchedule(root, opts) {
       const blk = st.cfg.blocks.find((x) => x.key === f("block").value);
       const d = f("date").value;
       const teachers = pickTeachers(s, stageN);
+      fillExtra();
       $("#bkTeachers", body).textContent = teachers.length ? `상대: ${teachers.join(", ")} 선생님${isStudent ? "" : " · " + (s?.name || "") + " 학생"}` : "";
       markRooms();
       if (!d || !blk) return;
@@ -708,6 +714,7 @@ export function mountSchedule(root, opts) {
     f("stage").onchange = () => { stageWant = Number(f("stage").value) || stageWant; chosen = null; fillStages(); fillWith(); check(); };
     ["date", "block"].forEach((n) => f(n).onchange = () => { chosen = null; fillStages(); fillWith(); check(); });
     f("with").onchange = () => { withPick = f("with").value; withPicked = true; chosen = null; check(); };
+    if (f("extraT")) f("extraT").onchange = () => { chosen = null; check(); };
     f("roomOther").oninput = () => check();
     if (f("force")) f("force").onchange = check;
     check();

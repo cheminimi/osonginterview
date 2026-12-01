@@ -10,7 +10,7 @@
 import { $, $$, esc, icon, isoDay, fmtDay, fmtDate, dday, nextInterview, toDate, initials, announceFailed } from "./common.js";
 import { S, register, rerender, myName, myRoles, switchTab, setDot, opt, applyHead, pqWaitStudents, reviewWaiting } from "./t-core.js";
 import { openStudent } from "./t-students.js";
-import { openMeetingForm, recordWrittenFor } from "./t-meetings.js";
+import { openMeetingForm, recordWaiting } from "./t-meetings.js";
 import { mountRecButtons } from "./t-record.js";
 import { openBookingRecord, gotoSchedule, quickBooking } from "./t-schedule.js";
 import { BOOK_STAGES, stageTeachers, stageLeft, stageShort, ACTIVE, DONE } from "./schedule.js";
@@ -58,7 +58,7 @@ function collect() {
   // '작성할 피드백'도 같은 예약 단위로 판단한다 (recordWrittenFor).
   // 같은 학생·같은 차수라도 다른 날짜·다른 예약의 면접은 따로 센다.
   const noRecord = S.meetings
-    .filter((m) => m.planned && !recordWrittenFor(m) && (!me || (m.teachers || []).includes(me)) && (m.date || "") <= today)
+    .filter((m) => recordWaiting(m) && (!me || (m.teachers || []).includes(me)) && (m.date || "") <= today)
     .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
 
   const pending = S.sessions.filter(reviewWaiting);   // 할 일 줄에만 (빨간 숫자에는 안 셈 — 검토는 꼭 하지 않아도 됨)
@@ -203,7 +203,7 @@ function wideHtml({ me, now, mine, scope, todayAll, noRecord, pending, need, mis
   // 작성할 기록: 최근 2주 내 면접 중 기록한 비율
   const since = isoDay(new Date(Date.now() - 14 * 86400000)), today = isoDay();
   const recent = S.meetings.filter((m) => (!me || (m.teachers || []).includes(me)) && (m.date || "") >= since && (m.date || "") <= today);
-  const ticks = recent.map((m) => !(m.planned && !recordWrittenFor(m)))
+  const ticks = recent.map((m) => !recordWaiting(m))
     .sort((a, b) => b - a);
   // 이번 주 면접 (월~금)
   const mon = new Date(now); mon.setHours(0, 0, 0, 0); mon.setDate(mon.getDate() - ((mon.getDay() + 6) % 7));
@@ -320,7 +320,7 @@ function renderRows(scope) {
   const me = myName();
   const kw = ($("#hSearch", root)?.value || "").trim();
   const noRec = (s) => !S.meetings.some((m) => m.studentNo === s.studentNo && !m.planned);
-  const waitingFb = (s) => S.meetings.some((m) => m.studentNo === s.studentNo && m.planned && !recordWrittenFor(m));   // 연습 검토는 꼭 하지 않아도 돼서 뺌 (2026-11-29)
+  const waitingFb = (s) => S.meetings.some((m) => m.studentNo === s.studentNo && recordWaiting(m));   // 연습 검토는 꼭 하지 않아도 돼서 뺌 (2026-11-29)
   const noSched = (s) => BOOK_STAGES.some((sg) => {
     const ts = stageTeachers(s, sg.key);
     if (!ts.length || (me && !ts.includes(me))) return false;
@@ -373,7 +373,7 @@ function renderRows(scope) {
   $$("#hBody [data-row]", root).forEach((b) => b.onclick = () => {
     if (b.dataset.act === "sched") return gotoSchedule();
     if (b.dataset.act === "fb") {
-      const m = S.meetings.find((x) => x.studentNo === b.dataset.row && x.planned && !recordWrittenFor(x));
+      const m = S.meetings.find((x) => x.studentNo === b.dataset.row && recordWaiting(x));
       if (m) return openMeetingForm({ id: m.id });
       return switchTab("review");
     }

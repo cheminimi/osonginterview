@@ -2345,6 +2345,12 @@ body.nd .fc-btns #fcOk, body.nd .fc-end .btn-primary { background: #121316; colo
 body.nd .fc-end { background: #fff; border-radius: 24px; padding: 28px 20px; text-align: center; display: grid; gap: 10px; }
 body.nd .fc-end b { font-size: 1.3rem; }
 body.nd .fc-note { font-size: .82rem; color: #737b89; text-align: center; }
+/* (2026-11-30) '내 학생부'에서 여는 암기 카드 팝업 — 학생부 화면(.rec-ov 55) 위 */
+body.nd .fc-pop-bg { position: fixed; inset: 0; z-index: 60; background: rgba(20,22,28,.5); display: flex; align-items: center; justify-content: center; padding: 14px; }
+body.nd .fc-pop { background: #eef1f6; width: 100%; max-width: 520px; max-height: 100%; overflow: auto; border-radius: 24px; padding: 14px; display: grid; gap: 12px; }
+body.nd .fc-pop-hd { display: flex; align-items: center; gap: 8px; font-size: 1.05rem; }
+body.nd .fc-pop-hd .spacer { flex: 1; }
+@media (max-height: 700px) { body.nd .fc-pop .fc-in { min-height: 340px; } }
 body.nd .gtag { font-size: .72rem; font-weight: 800; border-radius: 99px; padding: 2px 9px; background: #e7f1fb; color: #2d4f8f; }
 /* 관리 · AI 사용 비용 */
 body.nd .ai-cost { margin-top: 16px; }

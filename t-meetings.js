@@ -1,5 +1,5 @@
 import {
-  db, collection, doc, getDocs, query, where, addDoc, setDoc, updateDoc, deleteDoc, writeBatch, serverTimestamp, $, $$, esc, toast, showError,
+  db, collection, doc, getDocs, query, where, addDoc, setDoc, updateDoc, deleteDoc, writeBatch, serverTimestamp, $, $$, esc, toast, showError, confirmBox,
   STAGES, MEETING_TYPES, isoDay, fmtDay, defaultMeetingType, pqStats
 } from "./common.js";
 import { S, register, rerender, myName, openModal, closeModal, readForm, opt, studentOptions, studentByNo } from "./t-core.js";
@@ -18,6 +18,7 @@ export function init(el) {
       <div class="spacer"></div>
       <button class="btn-primary" id="mAdd">+ 대면 기록 추가</button>
     </div>
+    <div id="mSkip"></div>
     <div id="mLeft"></div>
     <div id="mHidden"></div>
     <div class="card table-wrap"><table class="rows-sm">
@@ -32,6 +33,7 @@ export function init(el) {
 
 const stageLabel = (k) => STAGES.find((s) => s.key === Number(k))?.label || "-";
 export function syncBadge(m) {
+  if (m.planned && noteSkipped(m)) return '<span class="badge badge-gray" title="기록을 쓰지 않고 확인만 한 면접 · 열어서 기록을 쓸 수 있어요">기록 없이 확인</span>';
   if (m.planned) return '<span class="badge badge-blue" title="일정 확정으로 자동 생성 · 면접 후 내용을 적어 주세요">일정 확정 · 기록 전</span>';
   return m.createdBy === "시트" ? '<span class="badge badge-gray" title="시트에서 직접 입력한 기록">시트 입력</span>' : "";
 }
@@ -43,6 +45,13 @@ function render() {
     (!who || (me && (m.teachers || []).includes(me)) || m.createdByUid === S.ctx.user.uid)
     && (!stage || String(m.stage) === stage)
     && (!kw || `${m.name}${m.studentNo}`.includes(kw)));
+  // (2026-11-30) 기록을 안 쓴 지난 면접을 기록 없이 '확인' — 지금 거르기에 보이는 것만, 한 건씩 또는 한 번에
+  const today = isoDay();
+  const canSkip = (m) => recordWaiting(m) && (m.date || "") <= today;
+  const waitList = list.filter(canSkip);
+  $("#mSkip", root).innerHTML = waitList.length ? `<div class="notice row">기록을 쓰지 않은 지난 면접이 ${waitList.length}건 있어요. 꼭 쓰지 않아도 돼요.
+    <div class="spacer"></div><button class="btn-sm" id="mSkipAll">기록 안 쓴 면접 ${waitList.length}건 한 번에 확인</button></div>` : "";
+  $("#mSkipAll", root)?.addEventListener("click", (e) => confirmNoRecord(waitList, e.currentTarget));
   const hidden = S.meetings.filter((m) => !m.shared && hasContent(m) && (!me || (m.teachers || []).includes(me) || S.ctx.isAdmin));
   // 같은 '예약'에서 나온 기록이 따로 쓰여 있어 비어 있는 채로 남은 자리만 정리 대상
   const left = leftoverPlanned();
@@ -101,8 +110,13 @@ function render() {
       <td class="nowrap head" data-l="-"><b>${esc(m.name)}</b> <span class="muted">${esc(m.studentNo)}</span> <span class="sm-only badge">${stageLabel(m.stage)}</span></td>
       <td class="nowrap pack" data-l="실시일">${fmtDay(m.date)}</td>
       <td class="nowrap lg-only">${stageLabel(m.stage)}</td><td class="pack" data-l="유형">${esc(m.type)}</td><td class="pack" data-l="담당">${esc((m.teachers || []).join(", "))}</td>
-      <td data-l="학생 공개">${m.shared ? "공개" : '<span class="muted">비공개</span>'} ${syncBadge(m)}</td></tr>`).join("");
+      <td data-l="학생 공개">${m.shared ? "공개" : '<span class="muted">비공개</span>'} ${syncBadge(m)}${canSkip(m) ? ` <button type="button" class="btn-sm" data-skip="${esc(m.id)}">기록 없이 확인</button>` : ""}</td></tr>`).join("");
   $$("tr[data-id]", root).forEach((tr) => tr.onclick = () => openMeetingForm({ id: tr.dataset.id }));
+  $$("#meetBody [data-skip]", root).forEach((btn) => btn.onclick = (e) => {
+    e.stopPropagation();
+    const m = S.meetings.find((x) => x.id === btn.dataset.skip);
+    if (m) confirmNoRecord([m], btn);
+  });
 }
 
 export function meetingSummaryHtml(m) {
@@ -197,6 +211,36 @@ export function recordWrittenFor(m) {
       && Number(x.stage) === Number(m.stage)
       && String(x.date || "") === String(m.date || "");
   });
+}
+
+// (2026-11-30 사용자 결정) 기록을 쓰지 않고 '확인'만 한 면접 — '기록 전' 자리에 noteSkip 을 세우고 일정은 '완료'로.
+// 일정을 다른 날로 옮기면(자리의 date 가 바뀜) 다시 '기록 전'으로 돌아오도록 확인한 날짜(noteSkipDate)를 같이 본다.
+export const noteSkipped = (m) => !!m && m.planned === true && m.noteSkip === true && String(m.noteSkipDate || "") === String(m.date || "");
+/** 기록을 기다리는 '기록 전' 자리 (할 일에 세는 것): 같은 면접의 기록이 없고, 기록 없이 확인하지도 않음 */
+export const recordWaiting = (m) => !!m && !!m.planned && !noteSkipped(m) && !recordWrittenFor(m);
+async function confirmNoRecord(list, btn) {
+  if (!list.length) return;
+  const one = list.length === 1 ? list[0] : null;
+  if (!await confirmBox({
+    title: one ? `${one.name || ""} ${fmtDay(one.date)} 면접을 기록 없이 확인할까요?` : `기록 안 쓴 면접 ${list.length}건을 기록 없이 확인할까요?`,
+    what: "할 일에서 빠지고, 일정은 '완료'가 돼요.",
+    note: "나중에 그 자리를 열어 기록을 쓸 수 있어요. 학생에게 알림은 가지 않아요.", yes: "확인하기" })) return;
+  if (btn) btn.disabled = true;
+  const by = S.ctx.profile?.name || S.ctx.user.email;
+  try {
+    for (let i = 0; i < list.length; i += 400) {
+      const part = list.slice(i, i + 400), b = writeBatch(db);
+      part.forEach((m) => b.update(doc(db, "meetings", m.id), { noteSkip: true, noteSkipBy: by, noteSkipAt: serverTimestamp(), noteSkipDate: m.date || "" }));
+      await b.commit();
+      part.forEach((m) => Object.assign(m, { noteSkip: true, noteSkipBy: by, noteSkipDate: m.date || "" }));
+    }
+    // 일정 완료 표시 — 실패해도 확인은 그대로 (일정 화면에서 [면접 완료]로 따로 할 수 있음)
+    let miss = 0;
+    for (const m of list) { const bid = bookingIdOf(m); if (bid && !(await markBookingDone(bid))) miss++; }
+    if (miss) toast(`${list.length}건을 확인했어요. 일정 ${miss}건은 완료 표시를 못 했어요 — 일정 탭에서 [면접 완료]를 눌러 주세요.`, "error", 8000);
+    else toast(`${list.length}건을 확인했어요.`);
+    rerender("meetings", "home", "students", "schedule");
+  } catch (e) { if (btn) btn.disabled = false; showError(e, "확인"); rerender("meetings", "home"); }
 }
 
 // 일정에 done 표시만 세운다. 상태(확정)와 시간·장소는 건드리지 않으므로

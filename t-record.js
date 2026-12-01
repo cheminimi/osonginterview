@@ -1169,7 +1169,7 @@ export async function openRecordViewer(no, { stage = 0, preset = null, mode = "i
     : `<span class="rv-stage">${[1, 2, 3].map((k) => `<button type="button" data-stage="${k}" class="${V.stage === k ? "on" : ""} c${k}">${k}차</button>`).join("")}</span>
       <span class="muted">모의면접${preset?.date ? ` · ${esc(fmtDay(preset.date))}` : ""}</span>
       <span class="rv-steps" id="rvSteps"><button type="button" data-step="q" class="on">① 질문하기</button><i>→</i><button type="button" data-step="fb">② 피드백</button></span><span class="sp"></span>
-      <span class="rv-tm" id="rvTm">면접 00:00</span><button type="button" class="btn-sm" id="rvTmBtn">면접 시작</button><button type="button" class="btn-sm" id="rvClose">닫기</button>`}
+      <span class="rv-tm" id="rvTm">면접 00:00</span><button type="button" class="btn-sm" id="rvTmBtn">면접 시작</button><button type="button" class="btn-sm" id="rvRemote" title="영상 통화를 하면서 학생과 학생부를 같이 봐요">원격 면접</button><button type="button" class="btn-sm" id="rvClose">닫기</button>`}
       ${apps ? `<div class="rv-apps" id="rvApps"><span class="apl">지원</span>${apps}</div>` : ""}</div>
     <div class="rv-body">
       <nav class="rv-toc" id="rvToc"><div id="rvTocL"></div>
@@ -1177,7 +1177,7 @@ export async function openRecordViewer(no, { stage = 0, preset = null, mode = "i
           <label class="inline-check"><input type="checkbox" id="rvOther" checked> 다른 선생님 하이라이트</label>
           <label class="inline-check" title="끄면 이 기기에 기억해요"><input type="checkbox" id="rvCoverOn"${viewPref("rvCover", 1) === 0 ? "" : " checked"}> 다른 창으로 가면 가리기</label><br><b>가림</b> <span class="rv-mask">○○</span> 이름·학교${hasAi ? '<br><span class="ai-lg"></span>AI 초안 근거' : ""}</div></nav>
       <article class="rv-doc" id="rvDoc"><div class="rv-bar" id="rvBar">
-          <button type="button" class="rv-tog" id="rvTocT" aria-controls="rvToc">◂ 목차 접기</button>
+          <button type="button" class="rv-tog" id="rvTocT" aria-controls="rvToc">◂ 목차 접기</button>${TOC_DROP_HTML}
           <span class="rv-grp"><button type="button" data-fs="-1" aria-label="글자 작게">가−</button><button type="button" data-fs="0" id="rvFsN" title="16으로">${V.fs}</button><button type="button" data-fs="1" aria-label="글자 크게">가+</button></span>
           <span class="rv-grp"><button type="button" data-all="1">모두 펼치기</button><button type="button" data-all="0">모두 접기</button></span>
           <span class="rv-grp"><button type="button" data-sent="0" class="${V.sent ? "" : "on"}">문단</button><button type="button" data-sent="1" class="${V.sent ? "on" : ""}">문장마다 줄</button></span>
@@ -1204,13 +1204,13 @@ export async function openRecordViewer(no, { stage = 0, preset = null, mode = "i
   ["copy", "cut", "contextmenu", "dragstart"].forEach((t) => ov.addEventListener(t, (e) => { if (!e.target.closest("input, textarea")) e.preventDefault(); }));
   const on = (tgt, t, f, o) => { tgt.addEventListener(t, f, o); V.off.push(() => tgt.removeEventListener(t, f, o)); };
   // (2026-11-21) 가리기는 선생님이 기기마다 끌 수 있음 (rvCover: 1 켬·기본, 0 끔). 5분 무조작 닫힘은 그대로
-  const cover = () => { if (V && viewPref("rvCover", 1) !== 0) $("#rvCover", ov).hidden = false; };
+  const cover = () => { if (V && !V.remote && viewPref("rvCover", 1) !== 0) $("#rvCover", ov).hidden = false; };   // 원격 면접 중에는 가리지 않음
   on(document, "visibilitychange", () => { if (document.hidden) cover(); });
   on(window, "blur", cover);
   on(window, "beforeprint", () => ov.classList.add("rv-print"));
   on(window, "afterprint", () => ov.classList.remove("rv-print"));
   const idleMs = window.__recIdleMs || IDLE_MS;   // (시험용으로만 짧게 바꿈)
-  const bump = () => { if (!V) return; clearTimeout(V.idle); V.idle = setTimeout(() => { closeRecordViewer(); toast("5분 동안 조작이 없어 학생부를 닫았어요."); }, idleMs); };
+  const bump = () => { if (!V) return; clearTimeout(V.idle); V.idle = setTimeout(() => { if (V?.remote) return bump(); closeRecordViewer(); toast("5분 동안 조작이 없어 학생부를 닫았어요."); }, idleMs); };   // 원격 면접 중에는 저절로 닫지 않음
   ["mousemove", "keydown", "scroll", "pointerdown", "wheel", "touchstart"].forEach((t) => on(document, t, bump, { capture: true, passive: true }));
   bump();
   V.off.push(() => document.body.classList.remove("rv-open"));
@@ -1218,6 +1218,7 @@ export async function openRecordViewer(no, { stage = 0, preset = null, mode = "i
   $("#rvCoverOff", ov).onclick = () => { savePref("rvCover", 0); $("#rvCoverOn", ov).checked = false; $("#rvCover", ov).hidden = true; toast("이 기기에서는 다른 창으로 가도 가리지 않아요."); };
   $("#rvCoverOn", ov).onchange = (e) => savePref("rvCover", e.target.checked ? 1 : 0);
   $("#rvClose", ov).onclick = async () => {
+    if (V?.remote && !(await V.remote.confirmEnd())) return;   // 원격 면접 중: 통화를 끝낼지 먼저 묻기
     // 저장 안 한 ② 피드백이 있으면 한 번 묻기 (임시 저장돼 있다는 안내와 함께)
     if (!prep && V?.fb) {
       V.fb.flush();
@@ -1231,6 +1232,12 @@ export async function openRecordViewer(no, { stage = 0, preset = null, mode = "i
     if (V.run) { V.t0 = Date.now() - V.used * 1000; V.tick = setInterval(() => { V.used = Math.floor((Date.now() - V.t0) / 1000); $("#rvTm", ov).textContent = `면접 ${String(Math.floor(V.used / 60)).padStart(2, "0")}:${String(V.used % 60).padStart(2, "0")}`; }, 500); }
     else clearInterval(V.tick);
     $("#rvTmBtn", ov).textContent = V.run ? "멈춤" : "면접 시작";
+  };
+  if ($("#rvRemote", ov)) $("#rvRemote", ov).onclick = async (e) => {
+    const b = e.currentTarget; if (V?.remote) return;
+    b.disabled = true;
+    try { await (await import("./t-remote.js")).startTeacherRemote(remoteApi(ov)); } catch (err) { showError(err, "원격 면접"); }
+    b.disabled = false;
   };
   $$("[data-stage]", ov).forEach((b) => b.onclick = () => {
     V.stage = Number(b.dataset.stage); $$("[data-stage]", ov).forEach((x) => x.classList.toggle("on", x === b));
@@ -1316,6 +1323,7 @@ export async function openRecordViewer(no, { stage = 0, preset = null, mode = "i
     goTo(yd || sd, true);
   });
   docEl.addEventListener("scroll", spyToc, { passive: true });
+  tocDrop(ov, (k, g) => tocGo(ov, k, g));
   // 하이라이트를 누르면: [질문 보기](질문이 달린 것) · [하이라이트 지우기](내 것 · 관리자)
   const mkPop = $("#rvMkPop", ov);
   const markPop = (el) => {
@@ -1355,10 +1363,111 @@ function savePref(k, v) { try { localStorage.setItem(k, String(v)); } catch (_) 
 // (2026-11-20) 왼쪽 목차 접기·펼치기 — 기기에 기억 (rvToc: 1 펼침, 0 접힘). 폰(720px 이하)은 원래 목차가 없어 단추도 숨김
 function tocToggle(ov) {
   const b = ov.querySelector("#rvTocT"), body = ov.querySelector(".rv-body"); if (!b || !body) return;
-  const set = (hide) => { body.classList.toggle("notoc", hide); b.textContent = hide ? "목차 펼치기 ▸" : "◂ 목차 접기"; b.setAttribute("aria-expanded", String(!hide)); };
+  const set = (hide) => { body.classList.toggle("notoc", hide); ov.classList.toggle("rv-notoc", hide); b.textContent = hide ? "목차 펼치기 ▸" : "◂ 목차 접기"; b.setAttribute("aria-expanded", String(!hide)); };
   set(viewPref("rvToc", 1) === 0);
   b.onclick = () => { const hide = !body.classList.contains("notoc"); savePref("rvToc", hide ? 0 : 1); set(hide); };
 }
+// ===== 목차 내려 고르기 (2026-12-01) — 왼쪽 목차를 접었을 때 도구 줄에 나오는 단추. 원격 면접 화면은 늘 이 방식 =====
+// 단추 글 = 지금 보는 구역·학년. 커서를 대거나 누르면 열리고, 고르면 닫힘. 바깥을 누르거나 커서가 벗어나면 닫힘. 키보드: Enter·Esc·방향키
+const TOC_DROP_HTML = `<span class="rm-tocw" id="rvTocW"><button type="button" class="rv-tog" id="rvTocB" aria-haspopup="true" aria-expanded="false" title="목차"><b id="rvTocNow">목차</b> ▾</button><div class="rm-tocd" id="rvTocD" role="menu"></div></span>`;
+function tocGo(ov, k, g) {
+  const sd = $(`#rvIn details[data-s="${k}"]`, ov); if (!sd) return;
+  sd.open = true; if (V) V.openS[k] = true;
+  const yd = g ? $(`#rvIn details[data-y="${k}|${g}"]`, ov) : null;
+  if (yd) { yd.open = true; if (V) V.openY[`${k}|${g}`] = true; }
+  goTo(yd || sd, true);
+}
+// 지금 보는 곳: 학생부 칸 위쪽에 걸린 구역·학년
+function curPlace(ov) {
+  const d = $("#rvDoc", ov); if (!d) return { k: "", g: "" };
+  const top = d.getBoundingClientRect().top + (ov.querySelector("#rvBar")?.getBoundingClientRect().height || 0) + 30;
+  let k = "", g = "";
+  $$("#rvIn details[data-s]", ov).forEach((x) => { if (!k || x.getBoundingClientRect().top <= top) k = x.dataset.s; });
+  $$(`#rvIn details[data-y^="${k}|"]`, ov).forEach((x) => { if (x.getBoundingClientRect().top <= top && x.closest("details[data-s]")?.open) g = x.dataset.y.split("|")[1]; });
+  return { k, g };
+}
+const yearText = (g) => (g && g !== "etc" ? g + "학년" : g === "etc" ? "기타" : "");
+/** ov 안의 #rvTocW 를 켠다. onGo(k, g) 가 없으면 누른 것이 그대로 위로 전해짐(학생 화면의 [data-go] 처리) */
+export function tocDrop(ov, onGo = null) {
+  const w = $("#rvTocW", ov), btn = $("#rvTocB", ov), dd = $("#rvTocD", ov), docEl = $("#rvDoc", ov);
+  if (!w || !btn || !dd || !docEl) return;
+  const secs = () => $$("#rvIn details[data-s]", ov).map((sd) => ({ k: sd.dataset.s, t: SEC_SHORT[sd.dataset.s] || sd.querySelector("h3")?.textContent || "",
+    ys: $$(`details[data-y^="${sd.dataset.s}|"]`, sd).map((y) => y.dataset.y.split("|")[1]) }));
+  const label = () => { const c = curPlace(ov), s = secs().find((x) => x.k === c.k); $("#rvTocNow", ov).textContent = s ? [s.t, yearText(c.g)].filter(Boolean).join(" · ") : "목차"; return c; };
+  let timer = 0;
+  const open = (o) => {
+    clearTimeout(timer);
+    if (o) {
+      const c = label();
+      dd.innerHTML = secs().map((s) => `<div class="r"><a href="#" role="menuitem" data-go="${esc(s.k)}|"><span class="rv-dot d-${esc(s.k)}"></span>${esc(s.t)}</a>${s.ys.map((g) => `<button type="button" class="y${c.k === s.k && c.g === g ? " on" : ""}" role="menuitem" data-go="${esc(s.k)}|${esc(g)}">${esc(yearText(g))}</button>`).join("")}</div>`).join("")
+        + '<div class="tip">고르면 그 자리로 가요</div>';
+    }
+    w.classList.toggle("open", o); btn.setAttribute("aria-expanded", String(o));
+  };
+  const isOpen = () => w.classList.contains("open");
+  let hoverAt = 0;   // 커서를 대서 막 열린 것을 누름으로 다시 닫지 않게
+  btn.addEventListener("click", (e) => { e.stopPropagation(); open(!(isOpen() && performance.now() - hoverAt > 500)); });
+  w.addEventListener("mouseenter", () => { if (matchMedia("(hover: hover)").matches && !isOpen()) { hoverAt = performance.now(); open(true); } });
+  w.addEventListener("mouseleave", () => { timer = setTimeout(() => open(false), 250); });
+  dd.addEventListener("click", (e) => {
+    const a = e.target.closest("[data-go]"); if (!a) return;
+    open(false);
+    if (onGo) { e.preventDefault(); e.stopPropagation(); const [k, g] = a.dataset.go.split("|"); onGo(k, g); }
+  });
+  const items = () => $$("[data-go]", dd);
+  w.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && isOpen()) { e.stopPropagation(); open(false); btn.focus(); return; }
+    if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(e.key)) return;
+    e.preventDefault();
+    if (!isOpen()) open(true);
+    const L = items(), i = L.indexOf(document.activeElement), d = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1;
+    (L[i < 0 ? 0 : (i + d + L.length) % L.length] || btn).focus();
+  });
+  const away = (e) => { if (isOpen() && !w.contains(e.target)) open(false); };
+  document.addEventListener("pointerdown", away, true);
+  let raf = 0;
+  const spy = () => { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; if (w.isConnected) label(); }); };
+  docEl.addEventListener("scroll", spy, { passive: true });
+  new MutationObserver(() => { if (!w.isConnected) document.removeEventListener("pointerdown", away, true); else spy(); }).observe($("#rvIn", ov), { childList: true });
+  label();
+}
+
+// ===== 원격 면접 (2026-12-01) — t-remote.js 가 쓰는 것. 학생부 글은 통화로만 보냄 (Firestore·브라우저 저장소에 쓰지 않음) =====
+function remoteApi(ov) {
+  return { ov, get V() { return V; }, drawDoc, drawSide, tocGo: (k, g) => tocGo(ov, k, g), close: closeRecordViewer, shared: sharedPayload,
+    me: { uid: S.ctx.user.uid, name: myName() || S.ctx.user.email, user: S.ctx.user }, staff: () => S.staff || [], students: () => S.students || [] };
+}
+// 학생에게 보낼 것: 구역·칸 글(가림본 그대로) + 하이라이트 자리와 차수 색만. 성적·질문·메모·누가 그었는지는 넣지 않음
+function sharedPayload() {
+  if (!V) return null;
+  const mine = (m) => m.byUid === S.ctx.user.uid;
+  const sections = V.rec.sections.filter((s) => s.key !== "grades").map((s) => ({ key: s.key, title: s.title || "", rows: s.rows.map((r) => ({ label: r.label || "", text: String(r.text || "") })) }));
+  const marks = [];
+  sections.forEach((s) => s.rows.forEach((r, ri) => V.marks.filter((m) => V.otherHl || mine(m)).forEach((m) => {
+    const pl = placeOf(m, s.key, ri, r.text); if (pl.ok) marks.push({ sec: s.key, row: ri, s: pl.s, e: pl.e, st: Number(m.stage) || 1 });
+  })));
+  return { sections, marks };
+}
+/** 통화로 받은 학생부를 그린다 (학생 화면 · 두 번째 면접관은 자기 화면을 씀). 선생님 화면과 같은 자리 이름(rvs-·rvy-·rve-, rv-cell)을 써서 같이 보기·포인터가 맞음 */
+export function renderSharedDoc(inEl, data, fs = 16) {
+  const secs = (data?.sections || []).map((s) => ({ ...s, rows: s.rows.map((r, ri) => ({ ...r, ri, ...rowYear(r.label) })) }))
+    .sort((a, b) => { const k = (x) => { const i = VIEW_ORDER.indexOf(x.key); return i < 0 ? 99 : i; }; return k(a) - k(b); });
+  const ent = (s, r) => {
+    const h = s.key === "creative" ? hopeOf(r.text) : { hope: "", cut: 0 };
+    const ms = (data.marks || []).filter((m) => m.sec === s.key && m.row === r.ri && m.s >= h.cut).map((m, i) => ({ id: "x" + i, s: m.s, e: m.e, cls: "c" + (m.st || 1) }));
+    return `<div class="rv-ent" id="rve-${esc(s.key)}-${r.ri}">${r.name || h.hope ? `<div class="rv-lab">${r.name ? `<b>${esc(r.name)}</b>` : ""}${h.hope ? `<span class="rv-hope">희망분야 · ${esc(h.hope)}</span>` : ""}</div>` : ""}<div class="rv-cell rv-txt" data-sec="${esc(s.key)}" data-row="${r.ri}">${paint(r.text, ms, { hide: h.cut })}</div></div>`;
+  };
+  inEl.style.setProperty("--fs", `${fs}px`);
+  inEl.innerHTML = secs.map((s) => {
+    const ys = s.key === "attend" ? [] : yearsOf(s);
+    const body = s.key === "attend" ? s.rows.map((r) => ent(s, { ...r, name: r.label })).join("") : ys.map((g) => {
+      const rows = s.rows.filter((r) => r.g === g);
+      return `<details class="rv-fy" data-y="${esc(s.key)}|${g || "etc"}" id="rvy-${esc(s.key)}-${g || "etc"}" open><summary class="rv-yr"><span class="rv-yrchip">${g ? g + "학년" : "기타"}</span><span class="ar"></span></summary><div class="rv-yin">${rows.map((r) => ent(s, r)).join("")}</div></details>`;
+    }).join("");
+    return `<details class="rv-card-s${s.key === "attend" ? " small" : ""}" data-s="${esc(s.key)}" id="rvs-${esc(s.key)}" open><summary class="rv-sech"><span class="rv-dot d-${esc(s.key)}"></span><h3>${esc(VIEW_TITLE[s.key] || s.title)}</h3><span class="ar"></span></summary><div class="rv-cin">${body}</div></details>`;
+  }).join("");
+}
+
 const rowYear = (label) => { const m = String(label || "").match(/^([1-3])학년\s*/); return m ? { g: m[1], name: String(label).slice(m[0].length) } : { g: "", name: String(label || "") }; };
 const hopeOf = (text) => { const m = String(text).match(/^희망분야:\s*([^\n]*)\n/); return m ? { hope: m[1].trim(), cut: m[0].length } : { hope: "", cut: 0 }; };
 function viewSections() {
@@ -1371,7 +1480,9 @@ const barH = () => document.getElementById("rvBar")?.offsetHeight || 44;
 // 학생부 칸 안에서만 이동 (scrollIntoView 는 바깥 화면까지 움직여서 쓰지 않음)
 function goTo(el, smooth) {
   const d = document.getElementById("rvDoc"); if (!d || !el) return;
-  const y = el.getBoundingClientRect().top - d.getBoundingClientRect().top + d.scrollTop - barH() - 10;
+  // 화면이 줄여져(zoom) 있으면 보이는 거리와 스크롤 값의 단위가 달라 맞춰 준다 (원격 면접 화면 90%). 보통 화면에서는 k = 1
+  const k = d.offsetHeight ? d.getBoundingClientRect().height / d.offsetHeight || 1 : 1;
+  const y = (el.getBoundingClientRect().top - d.getBoundingClientRect().top) / k + d.scrollTop - barH() - 10;
   d.scrollTo({ top: Math.max(0, y), behavior: smooth ? "smooth" : "auto" });
 }
 function curSec() {
@@ -1593,13 +1704,13 @@ function drawSide() {
     ${pendN ? `<div class="muted sm" style="margin:6px 0">${V.stage}차 '면접 뒤 공개' 질문 ${pendN}개 — 이 차수 대면 기록을 저장할 때 학생에게 공개돼요</div>` : ""}
     ${list.map((c) => { const a = V.asked.get(c.key) || {}; const mk = V.marks.find((m) => m.qid === (c.pend || c.pq));
       if (V.editQ === c.key) return edHtml(edOf(c), { key: c.key, head: `${cardTag(c)}<span class="muted sm">고치는 중 · 질문과 학생 암기 카드에 나갈 내용</span>`, extra: editExtra(c) });
-      return `<div class="rv-card${a.asked ? " asked" : ""}" data-card="${esc(c.key)}" ${mk ? `data-mk="${esc(mk.id)}"` : ""}>
+      return `<div class="rv-card${a.asked ? " asked" : ""}${V.remote?.sentKey === c.key ? " sent" : ""}" data-card="${esc(c.key)}" ${mk ? `data-mk="${esc(mk.id)}"` : ""}>
         <div class="row">${cardTag(c)}
           <span class="muted sm">${esc(c.by || "")}${c.mine ? " (나)" : ""}</span><div class="spacer"></div><span class="badge ${c.status === "after" ? "badge-orange" : "badge-green"}">${c.status === "after" ? "면접 뒤 공개" : "공개됨"}</span></div>
         ${c.basis ? `<div class="rv-basis">${maskSpans(c.basis)}</div>` : ""}
         <div class="rv-qt">${esc(c.text)}</div>${c.followUps.length ? `<div class="muted sm">↳ ${c.followUps.map(esc).join(" · ")}</div>` : ""}
         ${cardBox(c)}
-        <div class="row rv-acts"><button type="button" class="btn-sm${a.asked ? " on" : ""}" data-asked>${a.asked ? "물어봄 ✓" : "물어봄"}</button>
+        <div class="row rv-acts">${V.remote ? '<button type="button" class="btn-sm" data-rmsend>학생에게 글로 보내기</button>' : ""}<button type="button" class="btn-sm${a.asked ? " on" : ""}" data-asked>${a.asked ? "물어봄 ✓" : "물어봄"}</button>
           <button type="button" class="btn-sm mt-ag${a.again ? " on" : ""}" data-again>↻ 다음 차수에 다시</button>
           ${c.mine && c.pq ? '<button type="button" class="btn-sm" data-edq>고치기</button>' : ""}
           ${c.pend && c.mine ? '<div class="spacer"></div><button type="button" class="btn-sm btn-danger" data-delq>지우기</button>' : ""}</div>
@@ -2353,7 +2464,7 @@ export function openStudentRecord(rec, pqs, { onCard = null } = {}) {
   const ov = document.createElement("div");
   ov.id = "recView"; ov.className = "rec-ov rv rv-stu";
   ov.innerHTML = `<div class="rv-hd"><b>내 학생부</b>${hasGr ? '<span class="rv-gr rv-main"><button type="button" data-main="rec" class="on">학생부</button><button type="button" data-main="gr">성적</button></span>' : ""}
-      <button type="button" class="rv-tog" id="rvTocT" aria-controls="rvToc">◂ 목차 접기</button>
+      <button type="button" class="rv-tog" id="rvTocT" aria-controls="rvToc">◂ 목차 접기</button>${TOC_DROP_HTML}
       <span class="muted sm stu-hint">담임 선생님이 공개한 학생부예요 · 읽기만 할 수 있어요</span><span class="sp"></span><button type="button" class="btn-sm" id="rvClose">닫기</button></div>
     <div class="rv-body">
       <nav class="rv-toc" id="rvToc"><div id="rvTocL"></div><div class="rv-lg"><mark class="stu q">밑줄</mark> 선생님이 질문한 곳<br><b>가림</b> <span class="rv-mask">○○</span> 이름·학교</div></nav>
@@ -2429,4 +2540,5 @@ export function openStudentRecord(rec, pqs, { onCard = null } = {}) {
     const ys = s.key === "attend" ? [] : yearsOf(s);
     return `<div class="rv-tg open"><div class="rv-tgh"><a href="#" data-go="${s.key}|">${esc(VIEW_TITLE[s.key] || s.title)}</a></div>${ys.length ? `<div class="rv-tgs">${ys.map((g) => `<a href="#" class="sub" data-go="${s.key}|${g || "etc"}">${g ? g + "학년" : "기타"}</a>`).join("")}</div>` : ""}</div>`;
   }).join("");
+  tocDrop(ov);   // 목차를 접었을 때 머리 줄의 내려 고르기 (누르면 위의 [data-go] 처리로 이동)
 }

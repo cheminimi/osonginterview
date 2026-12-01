@@ -198,6 +198,30 @@ service cloud.firestore {
       allow read, write: if isStaff();
     }
 
+    // ================= 원격 면접 (2026-12-01) =================
+    // 통화 문서에는 학생 이름·학번·차수·면접관만 (학생부 글·질문 글은 넣지 않음 — 그것은 통화의 데이터 채널로만 감).
+    // 만들기·고치기 = 선생님·관리자. 읽기 = 선생님·관리자 또는 그 학생. 학생은 쓰지 못함.
+    // signals(연결 신호): 그 통화의 선생님·관리자 또는 그 학생만 읽고 만들 수 있음 (from = 자기 uid). 고치기 없음. 지우기 = 선생님·관리자.
+    function isTeacherAcct() { return isAdmin() || (hasAcct() && acct().role == 'teacher'); }
+    match /calls/{cid} {
+      allow read: if isTeacherAcct() || isStudent(resource.data.studentNo);
+      allow create: if isTeacherAcct() && request.resource.data.hostUid == request.auth.uid
+        && request.resource.data.teacherUids is list && request.resource.data.teacherUids.size() <= 2
+        && request.resource.data.status in ['ringing', 'live', 'ended'];
+      allow update: if isTeacherAcct() && request.resource.data.studentNo == resource.data.studentNo
+        && request.resource.data.teacherUids is list && request.resource.data.teacherUids.size() <= 2
+        && request.resource.data.status in ['ringing', 'live', 'ended'];
+      allow delete: if isAdmin();
+      function callData() { return get(/databases/$(database)/documents/calls/$(cid)).data; }
+      function inCall() { return (isTeacherAcct() && (isAdmin() || request.auth.uid in callData().teacherUids)) || isStudent(callData().studentNo); }
+      match /signals/{sid} {
+        allow read: if inCall();
+        allow create: if inCall() && request.resource.data.from == request.auth.uid
+          && request.resource.data.kind in ['hello', 'ready', 'offer', 'answer', 'ice', 'bye'];
+        allow delete: if isTeacherAcct();
+      }
+    }
+
     // ================= 학생부 (2026-10-30 3단계) =================
     // 가림본 학생부: 모든 선생님(교사 계정) + 관리자 (2026-11-24 사용자 결정 — 예전엔 그 학생 배정 선생님만). 넣기는 1차 담임·관리자.
     // 동기화 계정(sync)·학생·부스 계정은 못 읽음 → 백업(앱·드라이브)에도 들어가지 않음.

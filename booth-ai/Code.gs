@@ -69,6 +69,9 @@ function doPost(e) {
     try { var so = staffAction_(action, body, t0); if (so && typeof so === 'object') so.creditOut = Number(prop_(CREDIT_PROP)) || 0; return out_(so); }   // (2026-11-20) 크레딧 부족 표시를 같이 보냄 (관리자 화면 빨간 줄)
     catch (err) { log_(action, t0, null, false, 'exception'); return out_({ ok: false, error: 'server' }); }
   }
+  if (action === 'turn') {   // (2026-12-01) 원격 면접 중계(TURN) 서버 자격 증명 — 선생님·학생 토큰 둘 다
+    try { return out_(turn_(body, t0)); } catch (err) { log_(action, t0, null, false, 'exception'); return out_({ ok: false, error: 'server' }); }
+  }
   if (['hello', 'followup', 'report'].indexOf(action) < 0) return out_({ ok: false, error: 'bad_request' });
   var who = verify_(body.idToken, body.boothKey);
   if (!who) { log_(action, t0, null, false, 'auth'); return out_({ ok: false, error: 'auth' }); }
@@ -115,6 +118,56 @@ function jwtClaims_(t) {
   var p = String(t).split('.');
   if (p.length !== 3) return null;
   try { return JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(p[1] + '==='.slice((p[1].length + 3) % 4))).getDataAsString()); } catch (e) { return null; }
+}
+
+// ---------------- 원격 면접: 중계(TURN) 서버 자격 증명 (2026-12-01) ----------------
+// 통화에 들어온 사람(그 통화 문서 calls/{id} 를 자기 토큰으로 읽을 수 있는 사람 = 선생님·관리자 또는 그 학생)에게만
+// 짧게 쓰는 자격 증명을 내준다. 키(TURN_KEY_ID · TURN_KEY_API_TOKEN)는 스크립트 속성에만 — 응답·로그에 넣지 않는다.
+// 키가 없으면 relay:false 와 STUN 만 준다 (학교 밖 일부 환경에서 연결이 안 될 수 있음).
+// Cloudflare Realtime TURN (공식 문서 2026-12-01 확인): POST rtc.live.cloudflare.com/v1/turn/keys/{키 ID}/credentials/generate-ice-servers
+//   머리 Authorization: Bearer {키 API 토큰} · 본문 {"ttl": 초} (최대 48시간) · 응답 201 {"iceServers":[...]}
+var TURN_TTL_SEC = 3 * 60 * 60;             // 3시간 — 면접 도중에 끊기지 않게 넉넉히 (자격 증명이 끝나면 조금 뒤 연결이 끊김)
+var TURN_CACHE_SEC = 30 * 60;               // 같은 사람·같은 통화는 30분 동안 같은 것을 다시 줌
+var TURN_STUN = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
+function turn_(b, t0) {
+  var tok = b.idToken, callId = String(b.callId || '');
+  if (b.check) {   // 시작 전 창: 중계 서버가 설정돼 있는지만 (선생님·관리자 토큰)
+    var w = staffToken_(tok);
+    if (!w) { log_('turn', t0, null, false, 'auth'); return { ok: false, error: 'auth' }; }
+    return { ok: true, relay: !!(prop_('TURN_KEY_ID') && prop_('TURN_KEY_API_TOKEN')) };
+  }
+  if (!tok || typeof tok !== 'string' || !/^[A-Za-z0-9_-]{6,64}$/.test(callId)) { log_('turn', t0, null, false, 'bad_request'); return { ok: false, error: 'bad_request' }; }
+  var c = jwtClaims_(tok), project = prop_('FIREBASE_PROJECT_ID');
+  if (!c || !project || c.aud !== project || !c.user_id || (c.exp || 0) * 1000 < Date.now()) { log_('turn', t0, null, false, 'auth'); return { ok: false, error: 'auth' }; }
+  var call = fsGet_(tok, 'calls/' + callId);       // 규칙이 판단: 선생님·관리자 또는 그 통화의 학생만 읽힘
+  if (call.code !== 200 || !call.data || ['ringing', 'live'].indexOf(call.data.status) < 0) { log_('turn', t0, null, false, 'no_call'); return { ok: false, error: 'no_call' }; }
+  var id = prop_('TURN_KEY_ID'), key = prop_('TURN_KEY_API_TOKEN');
+  if (!id || !key) { log_('turn', t0, null, true, 'no_key'); return { ok: true, relay: false, iceServers: TURN_STUN }; }
+  var cache = CacheService.getScriptCache(), ck = 'turn:' + sha256Hex_(callId + ':' + c.user_id).slice(0, 40);
+  var hit = cache.get(ck);
+  if (hit) { log_('turn', t0, null, true, 'cache'); return { ok: true, relay: true, iceServers: JSON.parse(hit) }; }
+  var r = fetch_('https://rtc.live.cloudflare.com/v1/turn/keys/' + encodeURIComponent(id) + '/credentials/generate-ice-servers', {
+    method: 'post', contentType: 'application/json', headers: { Authorization: 'Bearer ' + key }, payload: JSON.stringify({ ttl: TURN_TTL_SEC }) });
+  var list = r.json && r.json.iceServers;
+  if ((r.code !== 201 && r.code !== 200) || !list || !list.length) { log_('turn', t0, null, false, 'turn_' + r.code); return { ok: true, relay: false, iceServers: TURN_STUN, error: 'turn_failed' }; }
+  // 53번 포트는 브라우저가 막아 시간만 끈다 (공식 문서) → 뺀다
+  var ice = list.map(function (s) {
+    var urls = [].concat(s.urls || []).filter(function (u) { return !/:53(\?|$)/.test(u); });
+    var o = { urls: urls }; if (s.username) o.username = s.username; if (s.credential) o.credential = s.credential; return o;
+  }).filter(function (s) { return s.urls.length; });
+  cache.put(ck, JSON.stringify(ice), TURN_CACHE_SEC);
+  log_('turn', t0, null, true, '');
+  return { ok: true, relay: true, iceServers: ice };
+}
+// 편집기에서 직접 실행: 키가 맞는지 확인 (자격 증명 값은 로그에 남기지 않음 — 개수·주소 종류만)
+function turnSelfTest() {
+  var id = prop_('TURN_KEY_ID'), key = prop_('TURN_KEY_API_TOKEN');
+  if (!id || !key) { console.log('TURN_KEY_ID · TURN_KEY_API_TOKEN 이 스크립트 속성에 없어요'); return; }
+  var r = fetch_('https://rtc.live.cloudflare.com/v1/turn/keys/' + encodeURIComponent(id) + '/credentials/generate-ice-servers', {
+    method: 'post', contentType: 'application/json', headers: { Authorization: 'Bearer ' + key }, payload: JSON.stringify({ ttl: 600 }) });
+  var list = (r.json && r.json.iceServers) || [];
+  console.log(JSON.stringify({ code: r.code, ok: (r.code === 201 || r.code === 200) && list.length > 0, servers: list.length,
+    urls: list.reduce(function (n, s) { return n + [].concat(s.urls || []).length; }, 0), hasCredential: list.some(function (s) { return !!s.credential; }) }));
 }
 
 // ---------------- 한도 (하루 전체 · 면접 한 번) ----------------

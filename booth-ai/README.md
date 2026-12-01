@@ -96,3 +96,12 @@
 - (2026-11-03) `handoff/webapp-2026-09-30/webapp-testenv/aiqgas.mjs` — AI 맞춤 질문·사용량 55항목 (권한·동의·중복·한도·근거 확인·기출 고르기 3단계·면접 유형 판단·불합격 빼기·다시 만들기·429/시간 → 아직 못 만듦·사용량 기능별·관리자만)
 - `handoff/testenv/gas/gastest.mjs` — Apps Script 기능을 흉내 내고 가짜 Firestore·가짜 Claude 로 28항목 (인증·한도·입력 자르기·JSON 아닌 응답·다시 시도·aiReport 쓰기·로그에 원문 없음)
 - `handoff/testenv/aitest.py` — 부스 쪽 22항목 (성공·6초 초과·403·한도·네트워크 오류·꺼짐 → 자동 질문으로, 요청에 이름·학번 없음, 결과 화면 AI 피드백)
+
+## 원격 면접 중계 서버 (2026-12-01, 웹앱 — 같은 웹 앱 주소에 액션 `turn` 만 더함)
+- **turn** (선생님·관리자 또는 그 통화의 학생): 원격 면접 통화에 쓸 중계(TURN) 서버 자격 증명을 내줌. 통화 문서 `calls/{id}` 를 그 사람 토큰으로 읽을 수 있을 때만 (규칙이 판단), 통화가 진행 중일 때만
+  - 응답 `{ ok, relay, iceServers }`. 키가 없으면 `relay:false` 와 STUN 주소만
+  - `check:true` (선생님·관리자): 키가 설정돼 있는지만 알려 줌 (시작 전 창의 안내 줄)
+  - Claude 를 부르지 않음 (비용 없음). 로그에는 종류·시간·성공 여부만 — 자격 증명 값·통화 ID·이름은 남기지 않음
+- 새 스크립트 속성 2개: `TURN_KEY_ID` · `TURN_KEY_API_TOKEN` (Cloudflare Realtime TURN 키 — 만드는 순서는 `SETUP.md` 9-4장)
+- 넣은 뒤 편집기에서 `turnSelfTest` 실행 → 로그에 `"ok":true`
+- **코드를 바꿨으면**: 배포 관리 → 지금 쓰는 배포(…HvHhB9VC) 연필 → 버전 '새 버전' → 배포 ([새 배포]는 주소가 바뀌어 안 됨)

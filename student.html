@@ -162,6 +162,7 @@
   <div class="apphead"><div class="ah-tx"><b id="ahTitle"></b><span id="ahSub"></span></div><div class="ah-pill" id="ahPill"></div><div class="row" id="acct"></div></div>
   <section data-panel="home">
     <div id="pwaTip"></div>
+    <div id="rmCall" class="rm-call" hidden></div>
     <div id="homeBody"></div>
     <div id="rvForm" hidden></div>
   </section>
@@ -513,6 +514,38 @@ function fcDraw() {
 $$("[data-back]").forEach((b) => { b.innerHTML = `${icon("back", 18)} 연습`; b.onclick = () => showPracSub(""); });
 renderPracLinks();
 loadMyRec();
+
+// ---- 원격 면접 (2026-12-01): 선생님이 부르면 홈 맨 위에 [참여] 카드. 통화 화면은 누를 때만 불러옴 (t-remote.js)
+// 내 학번의 통화 문서만 들음 (이름·차수·면접관만 들어 있음 — 학생부 글은 통화로만 옴)
+{
+  let rmCur = null, rmFirst = true, rmMod = null;
+  const wantRemote = location.hash === "#remote";
+  const rmDraw = () => {
+    const el = $("#rmCall"), c = rmCur;
+    el.hidden = !c;
+    if (!c) { el.innerHTML = ""; return; }
+    el.innerHTML = `<div class="tx"><b>원격 면접이 시작됐어요</b><span class="sub">${c.stage}차 · ${esc((c.teacherNames || []).join(", "))} 선생님이 기다리고 있어요</span></div><button type="button" class="btn-lg" id="rmJoin">참여</button>`;
+    $("#rmJoin").onclick = async (e) => {
+      const b = e.currentTarget; b.disabled = true;
+      try {
+        try { recMod?.closeStudentRecord(); } catch (_) {}
+        rmMod = rmMod || await import("./t-remote.js");
+        await rmMod.joinStudentCall(rmCur, { uid: user.uid, name: me.name || "", studentNo: me.studentNo, user });
+      } catch (err) { showError(err, "원격 면접"); }
+      b.disabled = false;
+    };
+  };
+  const STALE = 12 * 60 * 60 * 1000;
+  onSnapshot(query(collection(db, "calls"), where("studentNo", "==", String(me.studentNo))), (snap) => {
+    const list = snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((c) => (c.status === "ringing" || c.status === "live") && Date.now() - (c.createdAtMs || 0) < STALE)
+      .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+    const was = rmCur?.id; rmCur = list[0] || null;
+    rmDraw();
+    if (rmCur && (rmCur.id !== was || rmFirst) && (wantRemote || !rmFirst)) { try { switchTab("home"); } catch (_) {} $("#rmCall").scrollIntoView({ block: "start" }); $("#rmJoin")?.focus(); }
+    if (rmFirst && wantRemote && !rmCur) toast("지금 진행 중인 원격 면접이 없어요.");
+    rmFirst = false;
+  }, (e) => console.warn("원격 면접 듣기", e));
+}
 
 // ---- 모의면접 일정 (달력: 다른 학생 일정도 보여서 같은 선생님·같은 장소 겹침을 피할 수 있음)
 let bookings = [], blockLabelOf = () => "", homeReady = false;

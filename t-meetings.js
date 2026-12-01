@@ -19,6 +19,7 @@ export function init(el) {
       <button class="btn-primary" id="mAdd">+ 대면 기록 추가</button>
     </div>
     <div id="mSkip"></div>
+    <div id="mLinkAll"></div>
     <div id="mLeft"></div>
     <div id="mHidden"></div>
     <div class="card table-wrap"><table class="rows-sm">
@@ -52,6 +53,11 @@ function render() {
   $("#mSkip", root).innerHTML = waitList.length ? `<div class="notice row">기록을 쓰지 않은 지난 면접이 ${waitList.length}건 있어요. 꼭 쓰지 않아도 돼요.
     <div class="spacer"></div><button class="btn-sm" id="mSkipAll">기록 안 쓴 면접 ${waitList.length}건 한 번에 확인</button></div>` : "";
   $("#mSkipAll", root)?.addEventListener("click", (e) => confirmNoRecord(waitList, e.currentTarget));
+  // (2026-12-01) 이미 쓴 기록 중 일정과 이어지지 않은 것 — 학생·차수·날짜가 같은 '기록 전' 빈 자리가 하나뿐일 때만 한 번에 연결
+  const pairs = linkablePairs(list);
+  $("#mLinkAll", root).innerHTML = pairs.length ? `<div class="notice row">일정과 이어지지 않은 기록이 ${pairs.length}건 있어요. 학생·차수·날짜가 같은 일정이 잡혀 있어요.
+    <div class="spacer"></div><button class="btn-sm" id="mLinkAllBtn">${pairs.length}건 일정과 연결</button></div>` : "";
+  $("#mLinkAllBtn", root)?.addEventListener("click", (e) => linkRecords(pairs, e.currentTarget));
   const hidden = S.meetings.filter((m) => !m.shared && hasContent(m) && (!me || (m.teachers || []).includes(me) || S.ctx.isAdmin));
   // 같은 '예약'에서 나온 기록이 따로 쓰여 있어 비어 있는 채로 남은 자리만 정리 대상
   const left = leftoverPlanned();
@@ -243,6 +249,42 @@ async function confirmNoRecord(list, btn) {
   } catch (e) { if (btn) btn.disabled = false; showError(e, "확인"); rerender("meetings", "home"); }
 }
 
+// (2026-12-01) 이미 쓴 기록 ↔ 잡아 둔 일정 연결.
+// 확실한 것만: 일정 정보가 없는 기록이고, 같은 학생·같은 차수·같은 날짜의 '기록 전' 빈 자리가 하나뿐이며, 그 자리를 가리키는 기록도 하나뿐일 때.
+export function linkablePairs(list = S.meetings || []) {
+  const cand = (S.meetings || []).filter((m) => !m.planned && !bookingIdOf(m))
+    .map((m) => ({ m, slot: findPlannedSlot(m.studentNo, m.stage, m.date) }))
+    .filter((x) => x.slot && !hasContent(x.slot) && bookingIdOf(x.slot));
+  const n = {}; cand.forEach((x) => { n[x.slot.id] = (n[x.slot.id] || 0) + 1; });
+  const shown = new Set(list.map((m) => m.id));
+  return cand.filter((x) => n[x.slot.id] === 1 && shown.has(x.m.id));
+}
+// 기록에 일정(bookingId)을 적고, 비어 있는 '기록 전' 자리는 없애고, 일정을 '완료'로
+async function linkRecords(pairs, btn) {
+  if (!pairs.length) return;
+  if (!await confirmBox({
+    title: `기록 ${pairs.length}건을 일정과 연결할까요?`,
+    what: "학생·차수·날짜가 같은 일정과 이어지고, 그 일정은 '완료'가 돼요.",
+    note: "쓰신 기록 내용은 그대로예요. 비어 있는 '일정 확정 · 기록 전' 자리만 없어져요.", yes: "연결하기" })) return;
+  if (btn) btn.disabled = true;
+  try {
+    for (let i = 0; i < pairs.length; i += 200) {
+      const part = pairs.slice(i, i + 200), b = writeBatch(db);
+      part.forEach(({ m, slot }) => { b.update(doc(db, "meetings", m.id), { bookingId: bookingIdOf(slot), updatedAtMs: Date.now() }); b.delete(doc(db, "meetings", slot.id)); });
+      await b.commit();
+      const gone = new Set(part.map((x) => x.slot.id));
+      part.forEach(({ m, slot }) => { m.bookingId = bookingIdOf(slot); });
+      S.meetings = S.meetings.filter((x) => !gone.has(x.id));
+    }
+    let miss = 0;
+    for (const { m } of pairs) { if (!(await markBookingDone(m.bookingId))) miss++; }
+    if (miss) toast(`${pairs.length}건을 연결했어요. 일정 ${miss}건은 완료 표시를 못 했어요 — 일정 탭에서 [면접 완료]를 눌러 주세요.`, "error", 8000);
+    else toast(`${pairs.length}건을 일정과 연결했어요.`);
+    rerender("meetings", "home", "students", "schedule");
+    await requestSync(["meetings"]);
+  } catch (e) { if (btn) btn.disabled = false; showError(e, "일정 연결"); rerender("meetings", "home"); }
+}
+
 // 일정에 done 표시만 세운다. 상태(확정)와 시간·장소는 건드리지 않으므로
 // 시간 겹침 검사나 '일정 없는 차수' 계산에는 영향이 없다.
 async function markBookingDone(bookingId) {
@@ -409,7 +451,7 @@ export function openMeetingForm({ id = null, studentNo = "", preset = null, from
     </div>
     <div class="field" id="mLinkBox" hidden><label>잡아 둔 일정에 연결</label>
       <select id="mLink"></select>
-      <span class="muted" style="display:block;margin-top:4px;font-size:.82rem">연결하면 그 일정의 기록이 되고 일정이 '완료'로 표시됩니다.</span></div>
+      <span class="muted" style="display:block;margin-top:4px;font-size:.82rem">연결하면 그 일정의 기록이 되고 일정이 '완료'로 표시됩니다.${written ? " 비어 있는 '기록 전' 자리는 없어져요." : ""}</span></div>
     <div class="field"><label>담당교사</label>
       <div class="check-grid" id="tList">${staffNames.map((n) => `<label><input type="checkbox" value="${esc(n)}" ${teachers0.includes(n) ? "checked" : ""}> ${esc(n)}</label>`).join("") || '<span class="muted">교사 명단이 없습니다</span>'}</div>
       ${E ? `<div class="muted sm" style="margin-top:4px">학생 ${esc(st0?.studentNo || "")} ${esc(st0?.name || "")} · ${stage0}차 모의면접은 이 창에서 정해져 있어요</div>` : ""}
@@ -461,17 +503,19 @@ export function openMeetingForm({ id = null, studentNo = "", preset = null, from
     $$("#tList input", body).forEach((c) => c.checked = dt.includes(c.value));
     $("select[name=type]", body).value = defaultType(st);
   };
-  // ── 잡아 둔 일정 연결 (새 기록이고, 예약 화면에서 연 것이 아닐 때만)
+  // ── 잡아 둔 일정 연결: 예약 화면에서 연 것(preset)·이미 일정과 이어진 기록이 아닐 때
+  //    (2026-12-01) 학생부 화면 안(embed)에서도, 이미 쓴 기록(일정 정보 없음)을 다시 열었을 때도 고를 수 있음
   const linkBox = $("#mLinkBox", body), linkSel = $("#mLink", body);
   const dateInput = $('input[name="date"]', body);
   function refreshLinks() {
-    if (m || preset?.id || E) { linkBox.hidden = true; return; }
-    const no = selNo.value, stage = Number(selStage.value), date = dateInput.value;
-    const cand = plannedSlotsOf(no);
+    if (preset?.id || (m && (m.planned || bookingIdOf(m)))) { linkBox.hidden = true; return; }
+    const no = m?.studentNo || selNo.value, stage = Number(selStage.value) || Number(m?.stage), date = dateInput.value;
+    const cand = plannedSlotsOf(no).filter((x) => !m || !hasContent(x));   // 이미 쓴 기록은 빈 자리에만
     if (!cand.length) { linkBox.hidden = true; linkSel.innerHTML = ""; return; }
-    const auto = findPlannedSlot(no, stage, date);   // 같은 차수 + 날짜가 정확히 일치하고 하나뿐일 때만
+    const auto0 = findPlannedSlot(no, stage, date);   // 같은 차수 + 날짜가 정확히 일치하고 하나뿐일 때만
+    const auto = auto0 && cand.some((x) => x.id === auto0.id) ? auto0 : null;
     linkBox.hidden = false;
-    linkSel.innerHTML = `<option value="">연결 안 함 (새 기록으로 저장)</option>`
+    linkSel.innerHTML = `<option value="">${m ? "연결 안 함" : "연결 안 함 (새 기록으로 저장)"}</option>`
       + cand.map((x) => `<option value="${esc(x.id)}" ${auto && auto.id === x.id ? "selected" : ""}>${fmtDay(x.date)} · ${stageLabel(x.stage)} · ${esc((x.teachers || []).join(", "))}</option>`).join("");
   }
   selNo.onchange = () => { const st = studentByNo(selNo.value); if (st && !m) selStage.value = guessStage(st); refreshDefaults(); refreshLinks(); loadPast(); loadPend(); onEdit(); };
@@ -716,21 +760,28 @@ export function openMeetingForm({ id = null, studentNo = "", preset = null, from
     // 따로 만들면 빈 자리가 남아 '작성할 피드백' 에 계속 떠 있게 된다.
     // 연결은 ① 예약 화면에서 연 경우(preset) ② 선생님이 목록에서 고른 경우 둘뿐이다.
     // 날짜가 가깝다는 이유만으로 자동 연결하지 않는다.
-    const pickedId = (!m && !preset?.id && !linkBox.hidden) ? (linkSel.value || "") : "";
+    const pickedId = (!preset?.id && !linkBox.hidden) ? (linkSel.value || "") : "";
     const picked = pickedId ? S.meetings.find((x) => x.id === pickedId && x.planned) : null;
     const slot = m ? null
       : preset?.id ? { id: preset.id, bookingId: preset.bookingId }
       : picked ? { id: picked.id, bookingId: bookingIdOf(picked) }
       : null;
     if (pickedId && !picked) return toast("고른 일정을 찾을 수 없어요. 창을 닫고 다시 열어 주세요.", "error");
-    const filledSlot = !m && !preset?.id && !!slot;
+    // 이미 쓴 기록을 잡아 둔 일정에 잇기: 이 기록에 일정을 적고, 비어 있는 '기록 전' 자리는 없앤다
+    const linkOld = m && picked && !hasContent(picked) && bookingIdOf(picked) ? picked : null;
+    const filledSlot = (!m && !preset?.id && !!slot) || !!linkOld;
     $("#mSave", body).disabled = true;
     let savedId = "";
     try {
       if (m) {
+        if (linkOld) data.bookingId = bookingIdOf(linkOld);
         await updateDoc(doc(db, "meetings", m.id), data);
         Object.assign(m, data);
         savedId = m.id;
+        if (linkOld) {
+          try { await deleteDoc(doc(db, "meetings", linkOld.id)); S.meetings = S.meetings.filter((x) => x.id !== linkOld.id); }
+          catch (e0) { console.warn("기록 전 자리 정리", e0); }   // 남으면 면접 기록 화면의 '빈 자리 지우기'에 나옴
+        }
       } else {
         data.createdAt = serverTimestamp(); data.createdByUid = S.ctx.user.uid; data.createdBy = myName() || S.ctx.user.email;
         if (slot?.bookingId) data.bookingId = slot.bookingId;

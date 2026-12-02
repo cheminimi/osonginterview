@@ -2758,6 +2758,21 @@ body.nd .rm-cover { position: absolute; inset: 0; z-index: 8; background: #eef1f
 body.nd .rm-cover.on { display: grid; }
 body.nd .rm-cover h3 { margin: 0 0 4px; } body.nd .rm-cover p { margin: 0; color: var(--ink-3); font-size: .9rem; }
 @media (max-width: 720px) { body.nd .rm-svids .rm-vid { height: 84px; } body.nd .rm-svids { grid-template-columns: 1fr 1fr 72px; } body.nd .rm-svids.one { grid-template-columns: 1fr 72px; } }
+/* (2026-12-02) 학생 통화 화면을 선생님 화면과 같은 구조로: 왼쪽 학생부(넓게) · 오른쪽 칸(영상 · 지금 질문 · 내 답변). 좁은 화면은 위아래로 */
+body.nd .rm-stu2 { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 330px; background: #edf1f7; }
+body.nd .rm-stu2 .rm-sdoc { margin: 10px 0 10px 12px; }
+body.nd .rm-sside { display: flex; flex-direction: column; min-height: 0; overflow: auto; padding-bottom: 10px; }
+body.nd .rm-sside .rm-vids > .rm-vid { min-height: 168px; }
+body.nd .rm-sside .rm-qban { margin: 8px 10px 0; border-radius: 14px; }
+body.nd .rm-sside .rm-mine { margin: 8px 10px 0; border-radius: 14px; flex: 1; min-height: 96px; max-height: none; }
+body.nd .rm-vid.me video { transform: scaleX(-1); }   /* 내 모습은 거울처럼 */
+@media (max-width: 720px) {
+  body.nd .rm-stu2 { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  body.nd .rm-sside { order: -1; overflow: visible; padding-bottom: 0; }
+  body.nd .rm-sside .rm-vids > .rm-vid { min-height: 120px; }
+  body.nd .rm-sside .rm-mine { flex: none; min-height: 0; max-height: 84px; }
+  body.nd .rm-stu2 .rm-sdoc { margin: 8px 10px 10px; }
+}
 /* 학생 홈: 원격 면접 참여 카드 */
 body.nd .rm-call { background: #121316; color: #fff; border-radius: 22px; padding: 16px 18px; margin: 0 0 12px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 body.nd .rm-call[hidden] { display: none; }

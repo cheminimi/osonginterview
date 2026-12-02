@@ -113,6 +113,7 @@ class Mesh {
   constructor({ callId, me, peers, stream, ice, onState, onStream, onMsg, onOpen }) {
     Object.assign(this, { callId, me, peers: peers.filter((u) => u && u !== me), stream, ice, onState, onStream, onMsg, onOpen });
     this.pcs = new Map(); this.unsub = null; this.closed = false; this.col = collection(db, "calls", callId, "signals");
+    this.chain = {}; this.early = new Map();   // early: 제안보다 먼저 도착한 주소 정보(ice) — 그 협상이 시작되면 넣는다
   }
   async start() {
     let first = true;
@@ -120,11 +121,15 @@ class Mesh {
       this.unsub = onSnapshot(query(this.col, where("to", "==", this.me)), (snap) => {
         const was = first; first = false;
         if (was) { res(); return; }                      // 들어오기 전에 쌓인 신호는 읽지 않는다 (hello 를 새로 주고받음)
-        snap.docChanges().forEach((ch) => { if (ch.type === "added") this._on(ch.doc.data()).catch((e) => console.warn("원격 신호", e)); });
+        // 한꺼번에 온 신호는 보낸 순서대로(제안·응답을 주소 정보보다 먼저), 상대마다 차례로 처리한다 (2026-12-02 고침 — 순서가 뒤바뀌면 연결이 늦거나 안 됐음)
+        const rank = { hello: 0, ready: 0, bye: 0, offer: 1, answer: 1, ice: 2 };
+        snap.docChanges().filter((ch) => ch.type === "added").map((ch) => ch.doc.data())
+          .sort((a, b) => (rank[a.kind] ?? 3) - (rank[b.kind] ?? 3) || (a.atMs || 0) - (b.atMs || 0))
+          .forEach((m) => { const q = (this.chain[m.from] || Promise.resolve()).then(() => this._on(m)).catch((e) => console.warn("원격 신호", e)); this.chain[m.from] = q; });
       }, (e) => { console.warn("원격 신호 듣기", e); res(); });
     });
     this.helloAt = {}; this.helloN = {};
-    this.peers.forEach((u) => this._hello(u));
+    this.peers.forEach((u) => this._hello(u));   // 인사만 보냄 (상대가 아직 없을 때 제안·주소 정보를 계속 쓰지 않게)
     this.watch = setInterval(() => this._watch(), 5000);
   }
   _hello(u) { this.helloAt[u] = tick(); this.helloN[u] = (this.helloN[u] || 0) + 1; this._sig(u, "hello"); }
@@ -142,7 +147,8 @@ class Mesh {
   _make(uid, n) {
     this._drop(uid);
     const pc = new RTCPeerConnection({ iceServers: this.ice });
-    const p = { pc, dc: null, n, ice: [], ready: false, retry: 0, t0: tick() };
+    const ek = uid + ":" + n, p = { pc, dc: null, n, ice: this.early.get(ek) || [], ready: false, retry: 0, t0: tick() };
+    this.early.delete(ek);
     this.pcs.set(uid, p);
     this.stream?.getTracks().forEach((t) => pc.addTrack(t, this.stream));
     pc.ontrack = (e) => this.onStream?.(uid, e.streams[0] || new MediaStream([e.track]));
@@ -187,7 +193,7 @@ class Mesh {
       await p.pc.setRemoteDescription({ type: "answer", sdp: data.sdp }); p.ready = true;
       for (const c of p.ice.splice(0)) await p.pc.addIceCandidate(c).catch(() => {});
     } else if (m.kind === "ice") {
-      if (!p || p.n !== m.n) return;
+      if (!p || p.n !== m.n) { const k = uid + ":" + m.n, L = this.early.get(k) || []; if (L.length < 60) { L.push(data); this.early.set(k, L); } if (this.early.size > 40) this.early.delete(this.early.keys().next().value); return; }
       if (p.ready) await p.pc.addIceCandidate(data).catch(() => {}); else p.ice.push(data);
     } else if (m.kind === "bye") { this._drop(uid); this.onState?.(uid, "left"); }
   }
@@ -433,7 +439,7 @@ async function enterTeacher(api, call, stream) {
   add(`<span class="rm-st" id="rmSt"></span>`, bar, "beforeend");
   // 오른쪽 칸: 영상 · 보낸 질문 · (탭·카드는 그대로) · 글로 보내기
   const two = (call.teacherUids || []).length > 1;
-  add(`<div class="rm-vbox" id="rmVbox"><div class="rm-vids">${tile("rmVS", `${call.studentName} (학생)`)}<div class="rm-mini${two ? "" : " one"}">${tile("rmVMe", "나", "sm")}${two ? tile("rmVT", nameOf(coUids[0]), "sm") : ""}</div></div>
+  add(`<div class="rm-vbox" id="rmVbox"><div class="rm-vids">${tile("rmVS", `${call.studentName} (학생)`)}<div class="rm-mini${two ? "" : " one"}">${tile("rmVMe", "나", "sm me")}${two ? tile("rmVT", nameOf(coUids[0]), "sm") : ""}</div></div>
     <div class="rm-vctl"><button type="button" id="rmMic">마이크</button><button type="button" id="rmCam">카메라 가리기</button><button type="button" id="rmFold" aria-expanded="true" title="영상 칸을 접어 질문 카드 자리를 넓혀요. 통화와 소리는 그대로예요">영상 접기</button><button type="button" class="end" id="rmEnd">끊기</button></div></div>`, side, "afterbegin");
   add(`<div class="rm-cap" id="rmCap"><div class="h">말한 내용 (저절로 글로) <span class="badge">선생님만 봄</span><span class="sp"></span><button type="button" class="rm-sttb" id="rmStt" title="잡담·면접관끼리 말할 때는 꺼 두세요. 내 말만 꺼져요">말→글 끄기</button></div>
     <div class="muted sm" id="rmCapNone">말을 하면 여기에 글로 쌓여요. 내 말은 학생 화면 '지금 질문'에도 떠요</div><div id="rmCapL" aria-live="polite"></div></div>`, $("#rmVbox", ov), "afterend");
@@ -677,20 +683,24 @@ async function enterStudent(call, me, stream) {
   const ts = call.teacherUids || [];
   const ov = document.createElement("div"); ov.className = "rec-ov rv rv-stu rv-remote rm-sv"; ov.id = "rmView";
   const wm = `<svg xmlns='http://www.w3.org/2000/svg' width='320' height='180'><text x='10' y='100' transform='rotate(-24 160 90)' font-size='15' fill='rgba(30,40,60,0.09)' font-family='sans-serif'>${esc(me.name || "")} · ${new Date().toLocaleString("ko-KR")}</text></svg>`;
-  ov.innerHTML = `<div class="rv-hd"><b>${call.stage}차 원격 면접</b><span class="rm-live" id="rmConn">연결 중…</span><span class="sp"></span>
-      <button type="button" class="btn-sm" id="rmMic">마이크</button><button type="button" class="btn-sm" id="rmCam">카메라 가리기</button><button type="button" class="btn-sm" id="rmFold" aria-expanded="true" title="영상 칸을 접어요. 통화와 소리는 그대로예요">영상 접기</button><button type="button" class="btn-sm" id="rmLeave">나가기</button></div>
-    <div class="rm-stu"><div class="rm-svids${ts.length > 1 ? "" : " one"}" id="rmVids">${ts.map((u, i) => tile("rmT" + i, `${(call.teacherNames || [])[i] || ""} 선생님`, "sm" + (i ? " t2" : ""))).join("")}${tile("rmMe", "나", "sm me")}</div>
-      <div class="rm-qban none" id="rmQ"><small>지금 질문</small><b>면접관이 글로 질문을 보내면 여기에 나와요</b></div>
+  // (2026-12-02) 선생님 화면과 같은 구조: 왼쪽에 학생부를 넓게, 오른쪽 칸에 영상(면접관 크게 + 나·두 번째 면접관 작게) · 지금 질문 · 내 답변
+  ov.innerHTML = `<div class="rv-hd"><b>${call.stage}차 원격 면접</b><span class="rm-live" id="rmConn">연결 중…</span><span class="sp"></span><button type="button" class="btn-sm" id="rmLeave">나가기</button></div>
+    <div class="rm-stu2">
       <div class="rm-sdoc"><span class="rm-tag">내 학생부 · 선생님이 보는 곳</span>
         <article class="rv-doc" id="rmDoc"><div class="rv-in rm-in" id="rmIn"></div></article><div class="rv-wm" style="background-image:url(&quot;data:image/svg+xml;utf8,${encodeURIComponent(wm)}&quot;)"></div>
         <div class="rm-cover on" id="rmCover"><div><h3 id="rmCovT">면접관을 기다리고 있어요</h3><p id="rmCovP">연결되면 선생님이 보는 학생부가 여기에 나와요</p></div></div></div>
-      <div class="rm-mine" id="rmMine"><small>내 답변 (저절로 글로)</small><span id="rmMineT" class="muted">말을 시작하면 여기에 글로 나와요</span></div></div>`;
+      <aside class="rm-sside">
+        <div class="rm-vbox" id="rmVbox"><div class="rm-vids" id="rmVids">${tile("rmT0", `${(call.teacherNames || [])[0] || ""} 선생님`)}<div class="rm-mini${ts.length > 1 ? "" : " one"}">${tile("rmMe", "나", "sm me")}${ts.length > 1 ? tile("rmT1", `${(call.teacherNames || [])[1] || ""} 선생님`, "sm") : ""}</div></div>
+          <div class="rm-vctl"><button type="button" id="rmMic">마이크</button><button type="button" id="rmCam">카메라 가리기</button><button type="button" id="rmFold" aria-expanded="true" title="영상 칸을 접어요. 통화와 소리는 그대로예요">영상 접기</button></div></div>
+        <div class="rm-qban none" id="rmQ"><small>지금 질문</small><b>면접관이 질문하면 여기에 글로 나와요</b></div>
+        <div class="rm-mine" id="rmMine"><small>내 답변 (저절로 글로)</small><span id="rmMineT" class="muted">말을 시작하면 여기에 글로 나와요</span></div>
+      </aside></div>`;
   document.body.append(ov); document.body.classList.add("rv-open");
   ["copy", "cut", "contextmenu", "dragstart"].forEach((t) => ov.addEventListener(t, (e) => e.preventDefault()));
   const docEl = $("#rmDoc", ov), inEl = $("#rmIn", ov);
   putVideo($("#rmMe", ov), stream, true);
   const camOff = micCam(ov, stream, "#rmMic", "#rmCam", (off) => { camMark($("#rmMe", ov), off); mesh.all({ t: "cam", off }); });
-  foldBtn($("#rmFold", ov), $("#rmVids", ov));
+  foldBtn($("#rmFold", ov), $("#rmVbox", ov));
   const ink = new Ink(inEl);
   const S = { host: call.hostUid, hidden: true, pos: null, has: false, parts: null, ended: false };
   const cover = () => {

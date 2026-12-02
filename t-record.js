@@ -43,7 +43,7 @@ async function log(no, action) {
 
 // 학생 상세·일정 상세·오늘 칸의 단추 (볼 수 없는 선생님에게는 그리지 않음)
 // viewOnly: [학생부 보기]만 (오늘 칸·일정 상세) · compact: 이름을 '학생부'로 짧게 · before(): 열기 전에 할 일(창 닫기 등)
-export async function mountRecButtons(el, st, { stage = 0, preset = null, compact = false, viewOnly = compact, before = null } = {}) {
+export async function mountRecButtons(el, st, { stage = 0, preset = null, compact = false, viewOnly = compact, before = null, remote = false } = {}) {
   if (!el || !st) return;
   const see = canSeeRec(st);
   const up = !viewOnly && canUploadRec(st);
@@ -51,10 +51,13 @@ export async function mountRecButtons(el, st, { stage = 0, preset = null, compac
   const has = await recordExists(st.studentNo);
   if (!el.isConnected) return;
   el.innerHTML = (!compact && has && opened.get(st.studentNo) ? '<span class="rec-share-pill" title="학생이 \'질문\' 메뉴의 내 학생부에서 볼 수 있어요">학생 공개 중</span>' : "")
+    + (remote && see && has ? `<button type="button" class="btn-sm btn-primary" data-recremote title="학생부를 열고 원격 면접 시작 창을 띄워요">${compact ? "원격 면접" : "원격 면접 시작"}</button>` : "")
+    + (remote && see && !has && !compact ? '<span class="muted sm">학생부가 없어 원격 면접 화면을 열 수 없어요 (학생부를 먼저 넣어 주세요)</span>' : "")
     + (see && has ? `<button type="button" class="btn-sm rec-open" data-recopen>${compact ? "학생부" : "학생부 보기"}</button>` : "")
     + (up ? `<button type="button" class="btn-sm" data-recup>${has ? "학생부 다시 넣기" : "학생부 넣기"}</button>` : "")
     + (!viewOnly && S.ctx.isAdmin && has ? `<button type="button" class="btn-sm btn-danger" data-recdel>학생부 지우기</button>` : "");
   $("[data-recopen]", el)?.addEventListener("click", (e) => { e.stopPropagation(); before?.(); openRecordViewer(st.studentNo, { stage, preset }); });
+  $("[data-recremote]", el)?.addEventListener("click", (e) => { e.stopPropagation(); before?.(); openRecordViewer(st.studentNo, { stage, preset, startRemote: true }); });
   $("[data-recup]", el)?.addEventListener("click", () => openRecordUpload(st.studentNo));
   $("[data-recdel]", el)?.addEventListener("click", () => deleteRecords([st.studentNo]));
 }
@@ -1126,7 +1129,7 @@ function guessStage(st, preset) {
   return mine.find((k) => !done.has(k)) || mine[0] || [1, 2, 3].find((k) => !done.has(k)) || 1;
 }
 // mode: "interview"(모의면접, 지금 화면) | "prep"(질문 준비 — 질문 탭에서, 타이머·기록 쓰기 없음) · onClose: 닫힌 뒤 할 일
-export async function openRecordViewer(no, { stage = 0, preset = null, mode = "interview", onClose = null, tab = "" } = {}) {
+export async function openRecordViewer(no, { stage = 0, preset = null, mode = "interview", onClose = null, tab = "", startRemote = false } = {}) {
   const st = studentByNo(no);
   if (!canSeeRec(st)) return toast("학생부는 선생님·관리자만 볼 수 있어요.", "error");
   closeRecordViewer();
@@ -1149,6 +1152,7 @@ export async function openRecordViewer(no, { stage = 0, preset = null, mode = "i
     aiq, aimeta, hasAi, aiGrp: "common", aiEdit: null,
     mode, prep, onClose, newIds: [], editQ: null, consent: !!aimeta?.consentAt,
     fb: null, fbEl: null, fbDone: null, savedMid: "",   // ② 피드백 (대면 기록 칸을 창 안에) — 2026-11-13
+    rmLog: [], rmInfo: { on: false, sec: 0, t0: 0 },      // 원격 면접에서 받아쓴 대화(확정된 글만) — 열려 있는 동안만, ② 피드백 임시 저장·저장에 같이 (2026-12-02)
     flt: "mine", otherHl: true, idle: null, tick: null, t0: 0, run: false, used: 0, off: [], sel: null,
     // 보기 상태: 접기(구역·학년·목차)는 열려 있는 동안만, 글자 크기·문장 나누기만 브라우저에 기억
     openS: {}, openY: {}, tocOpen: {}, fs: viewPref("rvFs", 16), sent: viewPref("rvSent", 0) === 1, find: "", wide: false, bulkAt: 0 };
@@ -1351,6 +1355,7 @@ export async function openRecordViewer(no, { stage = 0, preset = null, mode = "i
   if (!V) return;
   if (!prep) mountFb();
   drawDoc(); drawSide();
+  if (startRemote && !prep) $("#rvRemote", ov)?.click();   // 원격 일정에서 열었으면 시작 전 창까지
   loadMeetingNotes(no).then((n) => { if (V && V.no === no) { V.notes = n; drawSide(); } }).catch(() => { if (V && V.no === no) { V.notesFail = true; drawSide(); } });
 }
 const markStageCls = (m) => `c${Number(m.stage) || 1}`;
@@ -1407,8 +1412,9 @@ export function tocDrop(ov, onGo = null) {
   const isOpen = () => w.classList.contains("open");
   let hoverAt = 0;   // 커서를 대서 막 열린 것을 누름으로 다시 닫지 않게
   btn.addEventListener("click", (e) => { e.stopPropagation(); open(!(isOpen() && performance.now() - hoverAt > 500)); });
-  w.addEventListener("mouseenter", () => { if (matchMedia("(hover: hover)").matches && !isOpen()) { hoverAt = performance.now(); open(true); } });
-  w.addEventListener("mouseleave", () => { timer = setTimeout(() => open(false), 250); });
+  // 단추에서 목록으로 내려가는 사이(틈)에 닫히지 않게: 다시 들어오면 닫기 예약을 취소하고, 벗어난 뒤 0.6초 기다림 (2026-12-02 고침)
+  w.addEventListener("mouseenter", () => { clearTimeout(timer); if (matchMedia("(hover: hover)").matches && !isOpen()) { hoverAt = performance.now(); open(true); } });
+  w.addEventListener("mouseleave", () => { clearTimeout(timer); timer = setTimeout(() => open(false), 600); });
   dd.addEventListener("click", (e) => {
     const a = e.target.closest("[data-go]"); if (!a) return;
     open(false);
@@ -1435,6 +1441,7 @@ export function tocDrop(ov, onGo = null) {
 // ===== 원격 면접 (2026-12-01) — t-remote.js 가 쓰는 것. 학생부 글은 통화로만 보냄 (Firestore·브라우저 저장소에 쓰지 않음) =====
 function remoteApi(ov) {
   return { ov, get V() { return V; }, drawDoc, drawSide, tocGo: (k, g) => tocGo(ov, k, g), close: closeRecordViewer, shared: sharedPayload,
+    logChanged: () => { try { V?.fb?.touch?.(); } catch (_) {} },   // 받아쓴 글이 늘면 ② 피드백 임시 저장에 같이 남김
     me: { uid: S.ctx.user.uid, name: myName() || S.ctx.user.email, user: S.ctx.user }, staff: () => S.staff || [], students: () => S.students || [] };
 }
 // 학생에게 보낼 것: 구역·칸 글(가림본 그대로) + 하이라이트 자리와 차수 색만. 성적·질문·메모·누가 그었는지는 넣지 않음
@@ -1863,9 +1870,13 @@ function mountFb({ id = "" } = {}) {
       get: () => (V && V.no === no ? askedSave() : []),
       set: (list) => { if (!V || V.no !== no) return; V.asked = new Map(Array.isArray(list) ? list : []); drawSide(); }
     },
+    // 원격 면접: 받아쓴 대화(선생님만) · 통화 분 — 저장할 때 meetings.remote / meetingNotes.transcript 로
+    tr: { get: () => (V && V.no === no ? V.rmLog : []), set: (l) => { if (V && V.no === no && Array.isArray(l) && l.length && !V.rmLog.length) { V.rmLog = l; V.rmInfo.on = true; } } },
+    remote: () => (V && V.no === no ? { on: V.rmInfo.on || V.rmLog.length > 0, min: Math.max(1, Math.round((V.rmInfo.sec || 0) / 60)) } : null),
     onBack: () => setTab("q"),
     onSaved: (info) => {
       if (!V || V.no !== no) return;
+      if (!info.fails?.length) { V.rmLog = []; V.rmInfo = { on: false, sec: 0, t0: 0 }; }   // 저장된 받아쓴 글은 비움 (다시 저장할 때 겹치지 않게)
       V.savedMid = info.id; V.fbDone = info;
       try { V.fb?.destroy(); } catch (_) {}
       V.fbEl?.remove(); V.fb = null; V.fbEl = null;
@@ -1885,6 +1896,7 @@ function drawFb(sb) {
       ${d.pendMoved ? `<li>공개 전이던 학생부 질문 ${d.pendMoved}개도 공개했어요</li>` : ""}
       <li>↻ 다음 차수에 다시 ${d.againN}개</li>
       ${d.filledSlot ? "<li>잡혀 있던 면접 일정의 기록으로 저장했어요</li>" : ""}
+      ${d.remote ? `<li>'원격' 기록으로 남겼어요${d.trN ? ` · 받아쓴 대화 ${d.trN}줄 (선생님만 봐요)` : ""}</li>` : ""}
       ${d.fails?.length ? `<li class="bad">${esc(d.fails.join("·"))}를 저장하지 못했어요 — [기록 고치기]로 다시 저장해 주세요</li>` : ""}</ul>
       <div class="row"><button type="button" class="btn-sm" data-fbedit>기록 고치기</button><button type="button" class="btn-primary btn-sm" data-fbclose>창 닫기</button></div></div>`;
     $("[data-fbedit]", sb).onclick = () => { V.fbDone = null; mountFb({ id: V.savedMid }); drawSide(); };

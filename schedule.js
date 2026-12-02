@@ -82,6 +82,9 @@ const toMin = (t) => { const [h, m] = String(t).split(":").map(Number); return h
 const fromMin = (n) => `${String(Math.floor(n / 60)).padStart(2, "0")}:${String(n % 60).padStart(2, "0")}`;
 const overlap = (a, b) => toMin(a.start) < toMin(b.end) && toMin(b.start) < toMin(a.end);
 const normRoom = (r) => String(r || "").replace(/\s+/g, "").toLowerCase();
+// (2026-12-02) 원격 면접 일정: 장소 칸에서 고름 (따로 표시 칸 없음 — 장소 글로 판단). 교실이 아니므로 장소 겹침·교실 불가 시간은 보지 않음
+export const REMOTE_ROOM = "원격 (영상 통화)";
+export const isRemoteRoom = (r) => normRoom(r).startsWith("원격");
 function mondayOf(d) { const x = new Date(d); x.setHours(0, 0, 0, 0); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; }
 const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
 const maskName = (n) => { n = String(n || ""); return n ? n[0] + "○".repeat(Math.max(1, n.length - 1)) : ""; };
@@ -150,7 +153,7 @@ export function findConflicts(b, items, { avail = {}, actor = "", isAdmin = fals
     const label = `${x.start}–${x.end} ${stageShort(x.stage)}${x.status === "requested" ? "(요청 중)" : ""}`;
     const common = (x.teachers || []).filter((t) => b.teachers.includes(t));
     common.forEach((t) => out.push({ hard: true, msg: `${t} 선생님이 같은 시간에 다른 일정이 있어요 (${label})` }));
-    if (b.room && normRoom(x.room) === normRoom(b.room)) out.push({ hard: true, msg: `${b.room}에 같은 시간 다른 일정이 있어요 (${label})` });
+    if (b.room && !isRemoteRoom(b.room) && normRoom(x.room) === normRoom(b.room)) out.push({ hard: true, msg: `${b.room}에 같은 시간 다른 일정이 있어요 (${label})` });
     if (x.no === b.studentNo) out.push({ hard: true, msg: `학생에게 같은 시간 다른 일정이 있어요 (${label})` });
   }
   const dow = String(toDate(b.date)?.getDay());
@@ -174,7 +177,7 @@ function roomConflicts(b, items, { isAdmin = false, bookingId = "", cfg = null }
   const out = [];
   const offMsg = cfg ? roomOff(cfg, b.room, b.date, b.block) : "";
   if (offMsg) out.push({ hard: !isAdmin, msg: offMsg });
-  if (!b.room) return out;
+  if (!b.room || isRemoteRoom(b.room)) return out;
   for (const [id, x] of Object.entries(items || {})) {
     if (id === bookingId || !ACTIVE(x.status) || !overlap(x, b)) continue;
     if (normRoom(x.room) === normRoom(b.room)) out.push({ hard: true, msg: `${b.room}에 같은 시간 다른 일정이 있어요 (${x.start}–${x.end} ${stageShort(x.stage)}${x.status === "requested" ? "(요청 중)" : ""})` });
@@ -649,8 +652,9 @@ export function mountSchedule(root, opts) {
       const sel = f("room");
       const cur = b0?.room || "";
       const names = roomNames(st.cfg.rooms);
-      const inList = !cur || names.includes(cur);
+      const inList = !cur || names.includes(cur) || isRemoteRoom(cur);
       sel.innerHTML = `<option value="">미정 (${isStudent ? "선생님과 협의" : "나중에 정함"})</option>` +
+        `<option value="${REMOTE_ROOM}" ${isRemoteRoom(cur) ? "selected" : ""}>${REMOTE_ROOM}</option>` +
         st.cfg.rooms.map((r) => {
           const lim = roomLimitText(r, st.cfg.blocks);
           return `<option value="${esc(r.name)}" ${r.name === cur ? "selected" : ""} title="${esc(r.note || lim)}">${esc(r.name)}</option>`;
@@ -673,7 +677,8 @@ export function mountSchedule(root, opts) {
       const r = st.cfg.rooms.find((x) => x.name === sel.value);
       const lim = r ? roomLimitText(r, st.cfg.blocks) : "";
       const hint = $("#bkRoomHint", body);
-      if (hint) hint.innerHTML = lim ? `ℹ️ ${esc(r.name)}: ${esc(r.note || lim)}` : "";
+      if (hint) hint.innerHTML = isRemoteRoom(sel.value) ? `ℹ️ 앱 안에서 영상 통화로 해요. 시간이 되면 ${isStudent ? "앱 홈 맨 위의 [참여]를 눌러요 (카메라·마이크 필요)" : "일정의 [원격 면접 시작]을 누르면 학생 화면에 [참여]가 떠요"}`
+        : lim ? `ℹ️ ${esc(r.name)}: ${esc(r.note || lim)}` : "";
     }
     const roomVal = () => f("room").value === "__other" ? f("roomOther").value.trim() : f("room").value;
 
@@ -834,13 +839,13 @@ export function mountSchedule(root, opts) {
     return true;
   }
   function openRoom(b) {
-    const cur = b.room || "", names = roomNames(st.cfg.rooms), inList = !cur || names.includes(cur);
+    const cur = b.room || "", names = roomNames(st.cfg.rooms), inList = !cur || names.includes(cur) || isRemoteRoom(cur);
     const others = (b.teachers || []).filter((t) => t !== me);
     const body = modal("장소 바꾸기", `<form id="rmF">
       <div class="notice"><b>${timeText(b)}</b> · 지금 장소 <b>${esc(cur || "미정")}</b> ${statusBadge(b.status)}<br>
         <span class="muted">장소만 바꾸면 수락은 그대로예요. 학생${others.length ? `과 ${esc(others.join("·"))} 선생님` : ""}에게 알림이 가요.</span></div>
       <div class="field"><label>새 장소</label><select name="room">
-        <option value="">미정</option>${st.cfg.rooms.map((r) => {
+        <option value="">미정</option><option value="${REMOTE_ROOM}" ${isRemoteRoom(cur) ? "selected" : ""}>${REMOTE_ROOM}</option>${st.cfg.rooms.map((r) => {
           const off = roomOff(st.cfg, r.name, b.date, b.block);
           return `<option value="${esc(r.name)}" ${r.name === cur ? "selected" : ""} ${off && !isAdmin && r.name !== cur ? "disabled" : ""}>${esc(r.name)}${off ? " · 이 시간 불가" : ""}</option>`;
         }).join("")}<option value="__other" ${inList ? "" : "selected"}>기타 (직접 입력)</option></select>
@@ -878,7 +883,7 @@ export function mountSchedule(root, opts) {
         <dt>학생</dt><dd>${esc(b.studentNo)} ${esc(s?.name || b.studentName)}</dd>
         <dt>선생님</dt><dd>${esc((b.teachers || []).join(", "))}</dd>
         <dt>일시</dt><dd><b>${timeText(b)}</b></dd>
-        <dt>장소</dt><dd>${esc(b.room || "미정")}</dd>
+        <dt>장소</dt><dd>${esc(b.room || "미정")}${isRemoteRoom(b.room) ? `<div class="muted sm">${isStudent ? "시간이 되면 앱 홈 맨 위의 [참여]를 눌러요 (카메라·마이크 필요)" : "시간이 되면 아래 [원격 면접 시작] — 학생 화면에 [참여]가 떠요"}</div>` : ""}</dd>
         <dt>상태</dt><dd>${badgeOf(b)}${DONE(b) ? ' <span class="muted">면접을 마친 일정입니다</span>' : ""}</dd>
         <dt>수락</dt><dd>${(b.need || []).map((n) => `<span class="chip ${(b.approvedBy || []).includes(n) ? "chip-on" : ""}">${esc(who(n))} ${(b.approvedBy || []).includes(n) ? "✓" : "대기"}</span>`).join(" ")}</dd>
         ${b.memo ? `<dt>메시지</dt><dd>“${esc(b.memo)}” <span class="muted">— ${esc(b.updatedBy || "")}</span></dd>` : ""}

@@ -2636,6 +2636,7 @@ body.nd .rec-ov.rv-notoc .rm-tocw { display: inline-flex; }
 body.nd .rv #rvTocB { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 body.nd .rm-tocd { display: none; position: absolute; left: 0; top: calc(100% + 6px); z-index: 9; min-width: 300px; background: #fff; border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 12px 32px rgba(20,30,60,.18); padding: 6px; color: var(--ink); text-align: left; }
 body.nd .rm-tocw.open .rm-tocd { display: block; }
+body.nd .rm-tocd::before { content: ""; position: absolute; left: 0; right: 0; top: -10px; height: 10px; }   /* 단추와 목록 사이 틈을 메움 (커서가 지나가도 안 닫히게) */
 body.nd .rm-tocd .r { display: flex; align-items: center; gap: 6px; padding: 5px 6px; border-radius: 10px; }
 body.nd .rm-tocd .r:hover { background: #f5f7fb; }
 body.nd .rm-tocd .r > a { flex: 1; font-weight: 700; font-size: .86rem; color: var(--ink); text-decoration: none; display: flex; align-items: center; gap: 7px; white-space: nowrap; }
@@ -2681,6 +2682,13 @@ body.nd .rm-vids > .rm-vid { aspect-ratio: auto; min-height: 124px; }
 body.nd .rm-vid { position: relative; border-radius: 12px; overflow: hidden; background: linear-gradient(145deg, #2c3542, #171c23); aspect-ratio: 16 / 9; display: grid; place-items: center; color: #fff; }
 body.nd .rm-vid video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #171c23; }
 body.nd .rm-vid.novid video { opacity: 0; }
+/* (2026-12-02) 카메라 가림 표시 · 영상 칸 접기 */
+body.nd .rm-vid.camoff video { opacity: 0; }
+body.nd .rm-vid.camoff::after { content: "카메라 가림"; position: absolute; right: 6px; top: 6px; z-index: 1; font-size: .66rem; font-weight: 700; color: #fff; background: rgba(0,0,0,.6); border-radius: 6px; padding: 2px 7px; white-space: nowrap; }
+body.nd .rm-mini .rm-vid.camoff::after, body.nd .rm-vid.sm.me.camoff::after { font-size: .58rem; padding: 1px 5px; right: 4px; top: 4px; }
+body.nd .rm-vbox.fold .rm-vids, body.nd .rm-svids.fold { height: 0; min-height: 0; padding-top: 0; padding-bottom: 0; overflow: hidden; }
+body.nd .rm-vbox.fold .rm-vctl { padding-top: 8px; }
+body.nd .rm-vctl { flex-wrap: wrap; }
 body.nd .rm-vid .av { width: 52px; height: 52px; border-radius: 50%; background: #48566b; display: grid; place-items: center; font-weight: 800; font-size: 1.2rem; }
 body.nd .rm-vid.sm .av { width: 34px; height: 34px; font-size: .85rem; }
 body.nd .rm-vid .nm { position: absolute; left: 8px; bottom: 6px; font-size: .72rem; font-weight: 700; background: rgba(0,0,0,.5); padding: 2px 7px; border-radius: 6px; z-index: 1; max-width: calc(100% - 16px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2701,6 +2709,22 @@ body.nd .rm-cap .l.t b { color: var(--accent); } body.nd .rm-cap .l.s b { color:
 body.nd .rm-qin { display: flex; gap: 6px; padding: 8px 10px; background: transparent; flex: none; }
 body.nd .rm-qin input { flex: 1; min-width: 0; }
 body.nd .rv .rv-card.sent { border-color: var(--accent-line); background: var(--accent-faint); }
+/* (2026-12-02 2단계) 말한 내용 · 받아쓴 대화 · 원격 표시 */
+body.nd .rm-cap .h .sp { flex: 1; }
+body.nd .rm-cap .l.now { opacity: .65; font-style: italic; }
+body.nd .rm-sttb { border: 1px solid var(--line); background: #fff; border-radius: 99px; padding: 1px 8px; font: inherit; font-size: .7rem; font-weight: 700; color: var(--ink-2); cursor: pointer; min-height: 0; }
+body.nd .rm-sttb.off { background: var(--danger-bg); color: var(--danger); border-color: var(--danger-bg); }
+body.nd .rm-sttb:disabled { opacity: .5; cursor: default; }
+body.nd .rm-qban .said { margin-top: 6px; font-size: .82rem; color: #c9ced8; overflow-wrap: anywhere; }
+body.nd .rm-mine { margin: 0 12px 12px; border-radius: var(--radius); border: 1px solid var(--line); background: #fff; padding: 10px 14px; min-height: 66px; max-height: 120px; overflow: auto; line-height: 1.55; font-size: .92rem; flex: none; overflow-wrap: anywhere; }
+body.nd .rm-mine small { display: block; font-weight: 800; color: var(--ok); font-size: .74rem; margin-bottom: 2px; }
+body.nd .rm-stu .rm-sdoc { margin-bottom: 10px; }
+body.nd .rm-log { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; line-height: 1.6; max-height: 220px; overflow: auto; font-size: .86rem; background: #fbfcfe; margin-top: 6px; }
+body.nd .rm-log > div { margin-bottom: 4px; overflow-wrap: anywhere; }
+body.nd .rm-log b { font-size: .76rem; margin-right: 5px; }
+body.nd .rm-log .t b { color: var(--accent); } body.nd .rm-log .s b { color: var(--ok); }
+body.nd .badge-remote { background: var(--accent-soft); color: var(--accent-strong); }
+body.nd .mc-tr { margin-top: 6px; }
 /* 시작 전 창 */
 body.nd .rm-modal { position: absolute; inset: 0; z-index: 60; background: rgba(18,19,22,.45); display: none; place-items: center; padding: 16px; }
 body.nd .rm-modal.on { display: grid; }

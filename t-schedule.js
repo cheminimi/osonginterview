@@ -1,6 +1,6 @@
 // 교사 화면 · 일정 탭
 import { S, register, rerender, myName, myRoles, setDot, switchTab, applyHead } from "./t-core.js";
-import { mountSchedule } from "./schedule.js";
+import { mountSchedule, isRemoteRoom, DONE } from "./schedule.js";
 import { mountBoothBooking, mountSchedSwitch } from "./booth-booking.js";
 import { mountStudyBooking } from "./study-booking.js";
 import { openMeetingForm } from "./t-meetings.js";
@@ -71,7 +71,7 @@ export function init(el) {
     // 일정 상세 [학생부 보기]: 그 차수 담당·관리자이고 학생부가 있을 때만
     onDetail: (b, el, close) => {
       const st = S.students.find((x) => x.studentNo === b.studentNo);
-      if (st) mountRecButtons(el, st, { stage: Number(b.stage) <= 3 ? b.stage : 0, viewOnly: true, before: close, preset: { id: "bk_" + b.id, stage: b.stage, date: b.date, teachers: b.teachers, bookingId: b.id } });
+      if (st) mountRecButtons(el, st, { remote: isRemoteRoom(b.room) && b.status === "confirmed" && !DONE(b), stage: Number(b.stage) <= 3 ? b.stage : 0, viewOnly: true, before: close, preset: { id: "bk_" + b.id, stage: b.stage, date: b.date, teachers: b.teachers, bookingId: b.id } });
     }
   });
   register("schedule", () => { sched.render(); booth?.render(); study?.render(); if (S.scView === "ical") ical?.render(); });

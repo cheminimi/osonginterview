@@ -13,7 +13,7 @@ import { openStudent } from "./t-students.js";
 import { openMeetingForm, recordWaiting } from "./t-meetings.js";
 import { mountRecButtons } from "./t-record.js";
 import { openBookingRecord, gotoSchedule, quickBooking } from "./t-schedule.js";
-import { BOOK_STAGES, stageTeachers, stageLeft, stageShort, ACTIVE, DONE } from "./schedule.js";
+import { BOOK_STAGES, stageTeachers, stageLeft, stageShort, ACTIVE, DONE, isRemoteRoom } from "./schedule.js";
 import { watchAnnounce, announceHero, bindAnnounce, refreshPopup } from "./t-announce.js";
 
 const WIDE = window.matchMedia("(min-width: 721px)");
@@ -133,7 +133,7 @@ function bindCommon() {
   $$("[data-recslot]", root).forEach((el) => {
     const bk = (S.bookings || []).find((x) => x.id === el.dataset.recslot);
     const st = bk && S.students.find((x) => x.studentNo === bk.studentNo);
-    if (st) mountRecButtons(el, st, { stage: bk.stage, compact: true, preset: { id: "bk_" + bk.id, stage: bk.stage, date: bk.date, teachers: bk.teachers, bookingId: bk.id } });
+    if (st) mountRecButtons(el, st, { remote: isRemoteRoom(bk.room) && bk.status === "confirmed" && !DONE(bk), stage: bk.stage, compact: true, preset: { id: "bk_" + bk.id, stage: bk.stage, date: bk.date, teachers: bk.teachers, bookingId: bk.id } });
   });
   bindAnnounce(root);
   $$("[data-meet]", root).forEach((b) => b.onclick = () => openMeetingForm({ id: b.dataset.meet }));

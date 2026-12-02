@@ -1,4 +1,5 @@
-// 원격 면접 (2026-12-01, 1단계) — 영상 통화 + 학생부 같이 보기 · 가리기 · 포인터 · 형광펜 · 글로 질문 보내기
+// 원격 면접 (2026-12-01 1단계 · 12-02 2단계) — 영상 통화 + 학생부 같이 보기 · 가리기 · 포인터 · 형광펜 · 글로 질문 보내기
+// 2단계: 각자 자기 기기에서 말 → 글(브라우저 음성 인식, 부스와 같은 방식). 확정된 글만 선생님 기록(meetingNotes.transcript)에 남김
 // - 연결: WebRTC 를 브라우저끼리 직접(최대 3명). 연결 신호만 Firestore calls/{id}/signals 로 주고받음
 // - 스크롤 위치·가리기·포인터·형광펜·질문 글·학생부 본문은 통화의 데이터 채널로만 감 (Firestore·브라우저 저장소에 쓰지 않음)
 // - 영상·음성은 어디에도 저장하지 않음. 형광펜·포인터도 저장하지 않음 (통화가 끝나면 사라짐)
@@ -63,6 +64,48 @@ function preview(box, stream) {
   } catch (_) {}
   return () => { cancelAnimationFrame(raf); try { ac?.close(); } catch (_) {} };
 }
+
+// ================= 받아쓰기 (2단계) — 각자 자기 기기에서 =================
+// 브라우저 음성 인식(SpeechRecognition, ko-KR, 이어 듣기). 끝나면 다시 시작하고, 글이 한 번도 안 나온 채 8번 잇달아 끊기면 조용히 그만둠
+// (아이패드 크롬 앱처럼 통화 중에는 안 되는 기기 — 2026-12-01 실기기 확인). 통화에는 영향 없음
+const SR = () => window.SpeechRecognition || window.webkitSpeechRecognition;
+class Stt {
+  constructor({ onText, onState }) { this.onText = onText; this.onState = onState; this.on = false; this.rec = null; this.bad = 0; this.dead = false; this.timer = 0; this.ok = !!SR(); }
+  start() {
+    if (!this.ok || this.dead || this.on) return;
+    this.on = true; this.bad = 0; this._go(); this.onState?.("on");
+  }
+  _go() {
+    if (!this.on) return;
+    let rec;
+    try { rec = new (SR())(); } catch (_) { this._fail(); return; }
+    this.rec = rec; rec.lang = "ko-KR"; rec.continuous = true; rec.interimResults = true;
+    rec.onresult = (e) => {
+      this.bad = 0;
+      let fin = "", mid = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) { const r = e.results[i]; if (r.isFinal) fin += r[0].transcript; else mid += r[0].transcript; }
+      fin = fin.trim(); mid = mid.trim();
+      if (fin) this.onText?.(fin, true);
+      if (mid) this.onText?.(mid, false);
+    };
+    rec.onerror = (e) => {
+      if (e.error === "no-speech") return;
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") { this.needTap = true; this.on = false; this.onState?.("tap"); return; }
+      this.bad++;
+    };
+    rec.onend = () => {
+      if (this.rec !== rec || !this.on) return;
+      if (this.bad >= 8) { this._fail(); return; }
+      this.timer = setTimeout(() => this._go(), 400);
+    };
+    try { rec.start(); } catch (_) { this.bad++; this.timer = setTimeout(() => this._go(), 800); }
+  }
+  _fail() { this.on = false; this.dead = true; this.onState?.("dead"); }
+  stop() { this.on = false; clearTimeout(this.timer); const r = this.rec; this.rec = null; try { r?.stop(); } catch (_) {} this.onState?.("off"); }
+  destroy() { this.on = false; clearTimeout(this.timer); const r = this.rec; this.rec = null; try { r?.abort(); } catch (_) {} }
+}
+const STT_NONE = "이 기기는 말을 글로 바꾸지 못해요 — 통화는 그대로 돼요";
+const newId = () => Math.random().toString(36).slice(2, 9);
 
 // ================= 연결 (메시) =================
 // 신호: hello(들어옴·다시 들어옴) → uid 가 큰 쪽이 offer · ready(작은 쪽이 준비됨을 알림) · offer/answer/ice(협상 번호 n) · bye
@@ -259,11 +302,23 @@ function putVideo(el, stream, muted = false) {
   v.muted = muted; v.srcObject = stream; v.play?.().catch(() => {});
   el.classList.toggle("novid", !stream?.getVideoTracks().length);
 }
-function micCam(root, stream, micSel, camSel) {
+// (2026-12-02) [카메라 가리기]: 내 영상을 보내지 않음 + 모든 사람 화면의 내 영상 칸에 '카메라 가림' 표시 (onCam 으로 알림). 소리는 그대로
+function micCam(root, stream, micSel, camSel, onCam = null) {
   const mic = $(micSel, root), cam = $(camSel, root);
   const a = stream.getAudioTracks()[0], v = stream.getVideoTracks()[0];
   if (mic) mic.onclick = () => { if (!a) return; a.enabled = !a.enabled; mic.classList.toggle("off", !a.enabled); mic.textContent = a.enabled ? "마이크" : "마이크 꺼짐"; };
-  if (cam) { if (!v) { cam.disabled = true; cam.textContent = "카메라 없음"; } cam.onclick = () => { if (!v) return; v.enabled = !v.enabled; cam.classList.toggle("off", !v.enabled); cam.textContent = v.enabled ? "카메라" : "카메라 꺼짐"; }; }
+  if (cam) {
+    cam.textContent = "카메라 가리기"; cam.title = "내 모습을 보내지 않아요. 상대 화면에 '카메라 가림'이 떠요. 소리는 그대로예요";
+    if (!v) { cam.disabled = true; cam.textContent = "카메라 없음"; }
+    cam.onclick = () => { if (!v) return; v.enabled = !v.enabled; cam.classList.toggle("off", !v.enabled); cam.textContent = v.enabled ? "카메라 가리기" : "카메라 보이기"; onCam?.(!v.enabled); };
+  }
+  return () => !!v && !v.enabled;
+}
+const camMark = (el, off) => { if (el) el.classList.toggle("camoff", !!off); };
+// 영상 칸 접기: 화면에서만 숨김 (통화·소리는 그대로) — 높이만 0 으로 두어 소리가 끊기지 않게
+function foldBtn(btn, box) {
+  if (!btn || !box) return;
+  btn.onclick = () => { const f = !box.classList.contains("fold"); box.classList.toggle("fold", f); btn.textContent = f ? "영상 펼치기" : "영상 접기"; btn.setAttribute("aria-expanded", String(!f)); };
 }
 
 // ================= 선생님 =================
@@ -379,11 +434,13 @@ async function enterTeacher(api, call, stream) {
   // 오른쪽 칸: 영상 · 보낸 질문 · (탭·카드는 그대로) · 글로 보내기
   const two = (call.teacherUids || []).length > 1;
   add(`<div class="rm-vbox" id="rmVbox"><div class="rm-vids">${tile("rmVS", `${call.studentName} (학생)`)}<div class="rm-mini${two ? "" : " one"}">${tile("rmVMe", "나", "sm")}${two ? tile("rmVT", nameOf(coUids[0]), "sm") : ""}</div></div>
-    <div class="rm-vctl"><button type="button" id="rmMic">마이크</button><button type="button" id="rmCam">카메라</button><button type="button" class="end" id="rmEnd">끊기</button></div></div>`, side, "afterbegin");
-  add(`<div class="rm-cap" id="rmCap" aria-live="polite"><div class="h">학생에게 글로 보낸 질문 <span class="badge">학생 화면에 떠요</span></div><div class="muted sm" id="rmCapNone">질문 카드의 [학생에게 글로 보내기]나 아래 입력칸으로 보내요</div></div>`, $("#rmVbox", ov), "afterend");
+    <div class="rm-vctl"><button type="button" id="rmMic">마이크</button><button type="button" id="rmCam">카메라 가리기</button><button type="button" id="rmFold" aria-expanded="true" title="영상 칸을 접어 질문 카드 자리를 넓혀요. 통화와 소리는 그대로예요">영상 접기</button><button type="button" class="end" id="rmEnd">끊기</button></div></div>`, side, "afterbegin");
+  add(`<div class="rm-cap" id="rmCap"><div class="h">말한 내용 (저절로 글로) <span class="badge">선생님만 봄</span><span class="sp"></span><button type="button" class="rm-sttb" id="rmStt" title="잡담·면접관끼리 말할 때는 꺼 두세요. 내 말만 꺼져요">말→글 끄기</button></div>
+    <div class="muted sm" id="rmCapNone">말을 하면 여기에 글로 쌓여요. 내 말은 학생 화면 '지금 질문'에도 떠요</div><div id="rmCapL" aria-live="polite"></div></div>`, $("#rmVbox", ov), "afterend");
   add(`<div class="rm-qin" id="rmQin"><input id="rmQ" maxlength="300" placeholder="질문을 글로 써서 학생에게 보내기" autocomplete="off"><button type="button" class="btn-primary btn-sm" id="rmQSend">보내기</button></div>`, $(".rv-foot", side), "beforebegin");
   putVideo($("#rmVMe", ov), stream, true);
-  micCam(ov, stream, "#rmMic", "#rmCam");
+  const camOff = micCam(ov, stream, "#rmMic", "#rmCam", (off) => { camMark($("#rmVMe", ov), off); mesh.all({ t: "cam", off }); });
+  foldBtn($("#rmFold", ov), $("#rmVbox", ov));
   if (!relay) toast("중계 서버가 설정되지 않았어요 — 학교 밖 일부 환경에서 연결이 안 될 수 있어요.", "error", 7000);
 
   const ink = new Ink(inEl);
@@ -395,7 +452,7 @@ async function enterTeacher(api, call, stream) {
   const mesh = new Mesh({ callId: call.id, me: me.uid, peers: [stu, ...coUids], stream, ice,
     onStream: (u, s) => putVideo($(u === stu ? "#rmVS" : "#rmVT", ov), s),
     onState: (u, s) => { if (u === stu) { S.stuState = s; if (s === "connected" && call.status !== "live") { call.status = "live"; updateDoc(doc(db, "calls", call.id), { status: "live" }).catch(() => {}); } status(); } },
-    onOpen: (u) => { if (isHost()) { sync(u); if (u === stu && !S.hidden) sendRec(); } else if (u !== stu) mesh.send(u, { t: "need" }); status(); },
+    onOpen: (u) => { mesh.send(u, { t: "cam", off: camOff() }); if (isHost()) { sync(u); if (u === stu && !S.hidden) sendRec(); } else if (u !== stu) mesh.send(u, { t: "need" }); status(); },
     onMsg: (u, m) => onMsg(u, m) });
   const status = () => {
     const el = $("#rmSt", ov); if (!el) return;
@@ -419,6 +476,12 @@ async function enterTeacher(api, call, stream) {
     S.recSent = true;
   }
   function onMsg(u, m) {
+    if (m.t === "cam") { camMark($(u === stu ? "#rmVS" : "#rmVT", ov), m.off); return; }
+    if (m.t === "stt") {   // 학생·다른 면접관이 말한 글
+      const role = u === stu ? "s" : "t", who = nameOf(u), text = String(m.text || "").slice(0, 2000);
+      if (m.final) { nowBy.delete(u); logAdd(who, role, text, Number(m.tMs) || now() - S.t0, String(m.i || newId())); } else { nowBy.set(u, { who, role, text }); capDraw(); }
+      return;
+    }
     if (u === stu) { if (m.t === "needrec" && isHost() && !S.hidden) sendRec(); return; }
     // 두 번째 면접관 ↔ 진행자
     if (m.t === "need") { if (isHost()) sync(u); return; }
@@ -431,7 +494,7 @@ async function enterTeacher(api, call, stream) {
     else if (m.t === "las") ink.setLaser(m.p || null);
     else if (m.t === "ink") ink.add(m.id, m.pts || []), status();
     else if (m.t === "inkc") { ink.clear(); status(); }
-    else if (m.t === "q") { S.q = m.q; capAdd(nameOf(u), m.q.text); }
+    else if (m.t === "q") { S.q = m.q; logAdd(nameOf(u), "t", m.q.text + "  (글로 보냄)"); }
   }
   // ---- 같이 보기 ----
   let progAt = 0, posTimer = 0, lastSent = "";
@@ -486,11 +549,43 @@ async function enterTeacher(api, call, stream) {
   window.addEventListener("pointerup", onUp); window.addEventListener("pointercancel", onUp);
   inEl.addEventListener("mouseup", noSelUp, true); inEl.addEventListener("touchend", noSelUp, true);
   // ---- 글로 질문 보내기 ----
-  const capAdd = (who, text) => { const c = $("#rmCap", ov); if (!c) return; $("#rmCapNone", ov)?.remove(); const d = document.createElement("div"); d.className = "l t"; d.innerHTML = `<b>${esc(who)}</b>${esc(text)}`; c.append(d); c.scrollTop = c.scrollHeight; };
+  // 말한 내용: 확정된 글은 줄로 쌓고(기록에 남김), 말하는 중인 글은 사람마다 흐린 한 줄
+  const logOf = () => (api.V === V ? V.rmLog : []);
+  const capLine = (k, who, text, cls = "") => `<div class="l ${k} ${cls}"><b>${esc(who)}</b>${esc(text)}</div>`;
+  const nowBy = new Map();
+  const capDraw = () => {
+    const c = $("#rmCap", ov), l = $("#rmCapL", ov); if (!c || !l) return;
+    const L = logOf().slice(-60);
+    if (L.length || nowBy.size) $("#rmCapNone", ov)?.remove();
+    l.innerHTML = L.map((x) => capLine(x.role, `${x.who} ${mmss(x.tMs / 1000)}`, x.text)).join("") + [...nowBy.values()].map((x) => capLine(x.role, x.who, x.text, "now")).join("");
+    c.scrollTop = c.scrollHeight;
+  };
+  const logAdd = (who, role, text, tMs = now() - S.t0, id = newId()) => {
+    text = String(text || "").trim(); if (!text || api.V !== V) return;
+    if (V.rmLog.some((x) => x.i === id)) return;
+    V.rmLog.push({ i: id, who, role, tMs: Math.max(0, Math.round(tMs)), text: text.slice(0, 2000) });
+    V.rmInfo.on = true; capDraw(); api.logChanged?.();
+  };
+  const capAdd = (who, text) => logAdd(who, "t", text + "  (글로 보냄)");
+  const stt = new Stt({
+    onText: (text, final) => {
+      const id = newId(), tMs = now() - S.t0;
+      mesh.all({ t: "stt", role: "t", who: me.name, text: text.slice(0, 2000), final, tMs, i: id });
+      if (final) { nowBy.delete(me.uid); logAdd(me.name, "t", text, tMs, id); } else { nowBy.set(me.uid, { who: me.name, role: "t", text }); capDraw(); }
+    },
+    onState: (s) => {
+      const b = $("#rmStt", ov); if (!b) return;
+      b.textContent = s === "on" ? "말→글 끄기" : "말→글 켜기"; b.classList.toggle("off", s !== "on");
+      if (s === "dead") { b.disabled = true; b.textContent = "말→글 안 됨"; b.title = STT_NONE; toast(STT_NONE); }
+      if (s !== "on") { nowBy.delete(me.uid); capDraw(); }
+    } });
+  if (!stt.ok) { const b = $("#rmStt", ov); b.disabled = true; b.textContent = "말→글 안 됨"; b.title = STT_NONE; }
+  $("#rmStt", ov).onclick = () => { if (stt.on) stt.stop(); else stt.start(); };
+  V.rmInfo.t0 = V.rmInfo.t0 || now();
   const sendQ = (text, key = "") => {
     text = String(text || "").trim().slice(0, 300); if (!text || !isHost()) return;
     S.q = { text, how: "글로 보냄", at: now() }; mesh.all({ t: "q", q: S.q });
-    capAdd("나", text); R.sentKey = key;
+    capAdd(me.name, text); R.sentKey = key;
     $$(".rv-card", ov).forEach((x) => x.classList.toggle("sent", !!key && x.dataset.card === key));
     if (!mesh.isOpen(stu)) toast("학생이 아직 연결되지 않았어요 — 들어오면 이 질문이 보여요.");
   };
@@ -509,6 +604,7 @@ async function enterTeacher(api, call, stream) {
     if (byMe && isHost()) mesh.all({ t: "end" });
     clearInterval(liveT); clearTimeout(posTimer); clearTimeout(flushT);
     try { unCall(); } catch (_) {}
+    stt.destroy(); if (api.V === V) { V.rmInfo.sec = (V.rmInfo.sec || 0) + Math.round((now() - S.t0) / 1000); api.logChanged?.(); }
     mesh.close(true); stopStream(stream); ink.destroy(); reflow.disconnect(); sbMo.disconnect();
     docEl.removeEventListener("scroll", onScroll); ["wheel", "touchmove", "keydown"].forEach((t) => docEl.removeEventListener(t, onUserMove));
     inEl.removeEventListener("pointermove", onMove); inEl.removeEventListener("pointerdown", onDown); inEl.removeEventListener("pointerleave", onLeave);
@@ -533,9 +629,10 @@ async function enterTeacher(api, call, stream) {
   };
   $("#rmEnd", ov).onclick = () => R.confirmEnd();
   V.off.push(() => finish(true, ""));          // 학생부 창이 닫히면 통화도 끝
-  if (window.__rmTest) window.__rmDbg = { S, mesh, ink, role: "teacher" };
-  status();
+  if (window.__rmTest) window.__rmDbg = { S, mesh, ink, stt, role: "teacher" };
+  status(); capDraw();
   await mesh.start();
+  stt.start();
 }
 
 // ================= 학생 =================
@@ -557,7 +654,7 @@ export async function joinStudentCall(call, me) {
     <div class="field" style="margin-top:14px"><label>카메라 · 마이크</label><div class="rm-prev"><video autoplay playsinline muted></video><div class="rm-lv"><i></i></div></div>
       <div class="rm-okl" id="rmOk"><span data-cam>카메라 확인 중…</span><span data-mic>마이크에 말해 보세요</span></div><div class="rm-warn" id="rmMediaErr" hidden></div></div>
     <div class="row" style="margin-top:6px"><button type="button" class="btn-primary btn-lg" style="flex:1" id="rmGo" disabled>참여하기</button><button type="button" id="rmCancel">취소</button></div>
-    <div class="muted sm" style="margin-top:8px">조용한 곳에서 이어폰을 끼면 좋아요. 영상·음성은 녹화하지 않아요.</div></div>`;
+    <div class="muted sm" style="margin-top:8px">조용한 곳에서 이어폰을 끼면 좋아요. 영상·음성은 녹화하지 않아요.<br><b>말한 내용이 글로 바뀌어 선생님 기록에 남아요.</b></div></div>`;
   document.body.append(box);
   let stream = null, stopPrev = null, gone = false;
   const shut = () => { gone = true; stopPrev?.(); box.remove(); };
@@ -581,17 +678,19 @@ async function enterStudent(call, me, stream) {
   const ov = document.createElement("div"); ov.className = "rec-ov rv rv-stu rv-remote rm-sv"; ov.id = "rmView";
   const wm = `<svg xmlns='http://www.w3.org/2000/svg' width='320' height='180'><text x='10' y='100' transform='rotate(-24 160 90)' font-size='15' fill='rgba(30,40,60,0.09)' font-family='sans-serif'>${esc(me.name || "")} · ${new Date().toLocaleString("ko-KR")}</text></svg>`;
   ov.innerHTML = `<div class="rv-hd"><b>${call.stage}차 원격 면접</b><span class="rm-live" id="rmConn">연결 중…</span><span class="sp"></span>
-      <button type="button" class="btn-sm" id="rmMic">마이크</button><button type="button" class="btn-sm" id="rmCam">카메라</button><button type="button" class="btn-sm" id="rmLeave">나가기</button></div>
+      <button type="button" class="btn-sm" id="rmMic">마이크</button><button type="button" class="btn-sm" id="rmCam">카메라 가리기</button><button type="button" class="btn-sm" id="rmFold" aria-expanded="true" title="영상 칸을 접어요. 통화와 소리는 그대로예요">영상 접기</button><button type="button" class="btn-sm" id="rmLeave">나가기</button></div>
     <div class="rm-stu"><div class="rm-svids${ts.length > 1 ? "" : " one"}" id="rmVids">${ts.map((u, i) => tile("rmT" + i, `${(call.teacherNames || [])[i] || ""} 선생님`, "sm" + (i ? " t2" : ""))).join("")}${tile("rmMe", "나", "sm me")}</div>
       <div class="rm-qban none" id="rmQ"><small>지금 질문</small><b>면접관이 글로 질문을 보내면 여기에 나와요</b></div>
       <div class="rm-sdoc"><span class="rm-tag">내 학생부 · 선생님이 보는 곳</span>
         <article class="rv-doc" id="rmDoc"><div class="rv-in rm-in" id="rmIn"></div></article><div class="rv-wm" style="background-image:url(&quot;data:image/svg+xml;utf8,${encodeURIComponent(wm)}&quot;)"></div>
-        <div class="rm-cover on" id="rmCover"><div><h3 id="rmCovT">면접관을 기다리고 있어요</h3><p id="rmCovP">연결되면 선생님이 보는 학생부가 여기에 나와요</p></div></div></div></div>`;
+        <div class="rm-cover on" id="rmCover"><div><h3 id="rmCovT">면접관을 기다리고 있어요</h3><p id="rmCovP">연결되면 선생님이 보는 학생부가 여기에 나와요</p></div></div></div>
+      <div class="rm-mine" id="rmMine"><small>내 답변 (저절로 글로)</small><span id="rmMineT" class="muted">말을 시작하면 여기에 글로 나와요</span></div></div>`;
   document.body.append(ov); document.body.classList.add("rv-open");
   ["copy", "cut", "contextmenu", "dragstart"].forEach((t) => ov.addEventListener(t, (e) => e.preventDefault()));
   const docEl = $("#rmDoc", ov), inEl = $("#rmIn", ov);
   putVideo($("#rmMe", ov), stream, true);
-  micCam(ov, stream, "#rmMic", "#rmCam");
+  const camOff = micCam(ov, stream, "#rmMic", "#rmCam", (off) => { camMark($("#rmMe", ov), off); mesh.all({ t: "cam", off }); });
+  foldBtn($("#rmFold", ov), $("#rmVids", ov));
   const ink = new Ink(inEl);
   const S = { host: call.hostUid, hidden: true, pos: null, has: false, parts: null, ended: false };
   const cover = () => {
@@ -600,19 +699,42 @@ async function enterStudent(call, me, stream) {
     $("#rmCovT", ov).textContent = !anyOpen ? "면접관을 기다리고 있어요" : S.hidden ? "면접관이 화면을 가렸어요" : "학생부를 받는 중이에요";
     $("#rmCovP", ov).textContent = !anyOpen ? "연결되면 선생님이 보는 학생부가 여기에 나와요" : S.hidden ? "질문에 집중해서 답해 주세요" : "잠시만 기다려 주세요";
   };
-  const showQ = (q) => { const el = $("#rmQ", ov); if (!q?.text) return; el.classList.remove("none"); el.innerHTML = `<small>지금 질문 · ${esc(q.how || "글로 보냄")}</small><b>${esc(q.text)}</b>`; };
+  // 지금 질문: 글로 보낸 질문이 우선(20초 동안은 말한 글이 아래 작은 줄로만), 그 뒤에는 선생님이 가장 최근에 말한 한 덩이
+  let pinUntil = 0;
+  const showQ = (q) => { const el = $("#rmQ", ov); if (!q?.text) return; pinUntil = tick() + 20000; el.classList.remove("none"); el.innerHTML = `<small>지금 질문 · ${esc(q.how || "글로 보냄")}</small><b>${esc(q.text)}</b>`; };
+  const showSaid = (who, text, final) => {
+    const el = $("#rmQ", ov); if (!text) return;
+    if (tick() < pinUntil) { let s = el.querySelector(".said"); if (!s) { s = document.createElement("div"); s.className = "said"; el.append(s); } s.textContent = `${who} ${final ? "말함" : "말하는 중"} · ${text}`; return; }
+    el.classList.remove("none"); el.innerHTML = `<small>지금 질문 · ${esc(who)} ${final ? "말함" : "말하는 중"}</small><b>${esc(text)}</b>`;
+  };
+  // 내 답변: 내 말을 내 기기에서 글로 → 내 화면 + 선생님들에게
+  let mineFin = "";
+  const mineDraw = (mid = "") => { const el = $("#rmMineT", ov); if (!el) return; const t = (mineFin.slice(-400) + (mid ? " " + mid : "")).trim(); if (t) { el.classList.remove("muted"); el.textContent = t; } };
+  const mineNote = (html) => { const el = $("#rmMineT", ov); if (el) { el.classList.add("muted"); el.innerHTML = html; } };
+  const stt = new Stt({
+    onText: (text, final) => {
+      mesh.all({ t: "stt", role: "s", text: text.slice(0, 2000), final, tMs: S.sec0 != null ? (tick() - S.tick0) + S.sec0 * 1000 : 0, i: newId() });
+      if (final) { mineFin = (mineFin + " " + text).trim(); mineDraw(); } else mineDraw(text);
+    },
+    onState: (s) => {
+      if (s === "dead") mineNote(STT_NONE);
+      else if (s === "tap") { mineNote('말을 글로 바꾸려면 눌러 주세요 <button type="button" class="btn-sm" id="rmSttTap">말 → 글 켜기</button>'); const b = $("#rmSttTap", ov); if (b) b.onclick = () => { mineNote("말을 시작하면 여기에 글로 나와요"); stt.needTap = false; stt.start(); }; }
+    } });
+  if (!stt.ok) mineNote(STT_NONE);
   const follow = () => { if (S.has && S.pos) applyPos(docEl, inEl, null, S.pos); };
   const conn = () => { const n = ts.filter((u) => mesh.isOpen(u)).length; const el = $("#rmConn", ov); el.textContent = n ? "연결됨" : "연결 중…"; el.classList.toggle("wait", !n); cover(); };
   const mesh = new Mesh({ callId: call.id, me: me.uid, peers: ts, stream, ice,
     onStream: (u, s) => putVideo($("#rmT" + ts.indexOf(u), ov), s),
-    onState: () => conn(), onOpen: () => conn(),
+    onState: () => conn(), onOpen: (u) => { mesh.send(u, { t: "cam", off: camOff() }); conn(); },
     onMsg: (u, m) => {
       if (!ts.includes(u)) return;
+      if (m.t === "cam") { camMark($("#rmT" + ts.indexOf(u), ov), m.off); return; }
+      if (m.t === "stt") { showSaid(String(m.who || "면접관"), String(m.text || "").slice(0, 600), !!m.final); return; }   // 면접관이 말한 글 (가장 최근 한 덩이)
       if (m.t === "host") { S.host = m.uid; return; }
       if (m.t === "end") { finish("면접이 끝났어요. 수고했어요!"); return; }
       if (m.t === "sync" && u !== S.host) S.host = m.host === u ? u : S.host;   // 진행자가 바뀐 뒤 처음 받는 상태
       if (u !== S.host) return;
-      if (m.t === "sync") { S.hidden = !!m.hidden; S.pos = m.pos || S.pos; ink.set(m.ink); if (m.q) showQ(m.q); if (!S.hidden && !S.has) mesh.send(u, { t: "needrec" }); cover(); follow(); }
+      if (m.t === "sync") { S.sec0 = Number(m.sec) || 0; S.tick0 = tick(); S.hidden = !!m.hidden; S.pos = m.pos || S.pos; ink.set(m.ink); if (m.q) showQ(m.q); if (!S.hidden && !S.has) mesh.send(u, { t: "needrec" }); cover(); follow(); }
       else if (m.t === "rec") {
         if (!S.parts || S.parts.id !== m.id) S.parts = { id: m.id, a: new Array(m.n).fill(null) };
         S.parts.a[m.i] = m.d;
@@ -642,8 +764,8 @@ async function enterStudent(call, me, stream) {
   function finish(msg) {
     if (S.ended) return; S.ended = true;
     try { unCall(); } catch (_) {}
-    mesh.close(true); stopStream(stream); ink.destroy();
-    inEl.innerHTML = ""; S.parts = null; S.has = false;          // 받은 학생부 글을 버림
+    stt.destroy(); mesh.close(true); stopStream(stream); ink.destroy();
+    inEl.innerHTML = ""; S.parts = null; S.has = false; mineFin = "";          // 받은 학생부 글·받아쓴 글을 버림
     try { wake?.release(); } catch (_) {}
     document.removeEventListener("visibilitychange", onVis); window.removeEventListener("resize", onResize); window.removeEventListener("orientationchange", onResize); window.removeEventListener("pagehide", onHide);
     ov.remove(); if (!document.getElementById("recView")) document.body.classList.remove("rv-open");
@@ -654,7 +776,8 @@ async function enterStudent(call, me, stream) {
     if (await confirmBox({ title: "원격 면접에서 나갈까요?", what: "면접은 선생님이 끝낼 때까지 이어져요.", note: "다시 들어오려면 홈의 [참여]를 누르면 돼요.", yes: "나가기", no: "계속하기" })) finish("원격 면접에서 나왔어요.");
   };
   SC = { finish };
-  if (window.__rmTest) window.__rmDbg = { S, mesh, ink, role: "student", inEl };
+  if (window.__rmTest) window.__rmDbg = { S, mesh, ink, stt, role: "student", inEl };
   cover();
   await mesh.start();
+  stt.start();
 }

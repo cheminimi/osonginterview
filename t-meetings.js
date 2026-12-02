@@ -33,11 +33,24 @@ export function init(el) {
 }
 
 const stageLabel = (k) => STAGES.find((s) => s.key === Number(k))?.label || "-";
-export function syncBadge(m) {
+// (2026-12-02) 원격 면접으로 한 기록 표시 + 받아쓴 대화(선생님만 — meetingNotes.transcript)
+const remoteBadge = (m) => (m && m.remote ? '<span class="badge badge-remote" title="원격 면접(영상 통화)으로 한 기록">원격</span>' : "");
+const TR_MAX = 200000;   // 받아쓴 글 전체 글자 수 한도 (문서 1MB 에 닿지 않게) — 넘으면 뒤를 자르고 '여기까지 저장' 표시
+const trTime = (ms) => { const s = Math.floor((Number(ms) || 0) / 1000); return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; };
+export function transcriptHtml(m, note, { open = false } = {}) {
+  const L = Array.isArray(note?.transcript) ? note.transcript : [];
+  if (!L.length) return "";
+  const tq = L.filter((x) => x.role === "t").length, sq = L.length - tq;
+  return `<details class="mc-more mc-tr"${open ? " open" : ""}><summary>받아쓴 대화 <span class="mc-lock">선생님만</span> <span class="muted sm">${m?.remoteMin ? `${m.remoteMin}분 · ` : ""}선생님 ${tq} · 학생 ${sq}</span></summary>
+    <div class="rm-log">${L.map((x) => `<div class="${x.role === "s" ? "s" : "t"}"><b>${esc(x.who || "")} ${trTime(x.tMs)}</b>${esc(x.text || "")}</div>`).join("")}${note.transcriptCut ? '<div class="muted sm">— 여기까지 저장 (너무 길어 뒤는 남기지 못했어요)</div>' : ""}</div>
+    <div class="muted sm" style="margin-top:4px">받아쓰기라 맞춤법·띄어쓰기가 틀릴 수 있어요. 영상·음성은 저장하지 않아요.</div></details>`;
+}
+function syncBadge0(m) {
   if (m.planned && noteSkipped(m)) return '<span class="badge badge-gray" title="기록을 쓰지 않고 확인만 한 면접 · 열어서 기록을 쓸 수 있어요">기록 없이 확인</span>';
   if (m.planned) return '<span class="badge badge-blue" title="일정 확정으로 자동 생성 · 면접 후 내용을 적어 주세요">일정 확정 · 기록 전</span>';
   return m.createdBy === "시트" ? '<span class="badge badge-gray" title="시트에서 직접 입력한 기록">시트 입력</span>' : "";
 }
+export function syncBadge(m) { return [remoteBadge(m), syncBadge0(m)].filter(Boolean).join(" "); }
 
 function render() {
   const who = $("#mWho", root).value, stage = $("#mStage", root).value, kw = $("#mSearch", root).value.trim();
@@ -368,6 +381,7 @@ export function meetingCardHtml(m, note) {
       ${rows.map((r, i) => `<div class="mc-qa">${i + 1}. ${r.again ? "↻ " : ""}${esc(r.q)}${r.memo ? `<div class="mc-memo">답 메모 · ${esc(r.memo)}</div>` : ""}</div>`).join("")}
       ${kv("답변 요약", m.answerSummary)}${kv("잘한 점", m.good)}${kv("다음 목표", m.nextGoal)}${kv("선생님 메모", note?.note)}
     </details>
+    ${transcriptHtml(m, note)}
   </div>`;
 }
 
@@ -405,9 +419,9 @@ export function renderPast(el, no, notes, { exceptMid = "", used = new Set(), pu
   h += others.map((x) => {
     const n = notes[x.id], rs = rowsOf(x, n);
     const kv = (k, v) => v ? `<div class="mc-kv"><b>${k}</b> ${esc(v)}</div>` : "";
-    return n ? `<div class="mt-pc"><div class="row"><span class="badge">${stageLabel(x.stage)}</span><b>${fmtDay(x.date)} · ${esc((x.teachers || []).join(", "))}</b></div>
+    return n ? `<div class="mt-pc"><div class="row"><span class="badge">${stageLabel(x.stage)}</span>${remoteBadge(x)}<b>${fmtDay(x.date)} · ${esc((x.teachers || []).join(", "))}</b></div>
         ${rs.map((r) => `<div class="mt-qa">${r.again ? "↻ " : ""}${esc(r.q)}${r.memo ? `<div class="mt-m">${esc(r.memo)}</div>` : ""}</div>`).join("")}
-        ${kv("보완할 점", x.improve)}${kv("다음 목표", x.nextGoal)}${kv("선생님 메모", n.note)}</div>`
+        ${kv("보완할 점", x.improve)}${kv("다음 목표", x.nextGoal)}${kv("선생님 메모", n.note)}${transcriptHtml(x, n)}</div>`
       : `<div class="mt-pc legacy"><div class="row"><span class="badge">${stageLabel(x.stage)}</span><b>${fmtDay(x.date)} · ${esc((x.teachers || []).join(", "))}</b></div>
         ${rs.length ? kv("받은 질문", rs.map((r) => r.q).join(" · ")) : ""}${kv("보완할 점", x.improve)}${kv("다음 목표", x.nextGoal)}</div>`;
   }).join("");
@@ -476,6 +490,7 @@ export function openMeetingForm({ id = null, studentNo = "", preset = null, from
       <div class="mt-hd"><b>선생님 메모</b><span class="mt-lock">선생님만</span><span class="muted sm">다음 차수 선생님이 '지난 면접'에서 봐요</span></div>
       <textarea id="mNote" placeholder="면접 태도, 다음 선생님께 전할 말" disabled></textarea>
       <div class="muted sm" id="mNoteSt">선생님 메모를 불러오는 중…</div>
+      <div id="mTr"></div>
     </div>
     <label class="inline-check"><input type="checkbox" name="shared" ${!m || m.shared || m.planned || !hasContent(m) ? "checked" : ""}> ${E ? "학생에게 피드백 공개" : "학생 화면에 피드백 공개"} <span class="muted sm">(받은 질문 · 피드백 4칸)</span></label>
     <label class="inline-check" id="mPendBox" hidden><input type="checkbox" id="mPend" checked> 이 차수 학생부 질문 <b id="mPendN">0</b>개도 학생에게 공개
@@ -633,6 +648,7 @@ export function openMeetingForm({ id = null, studentNo = "", preset = null, from
     if (m && !notesOk) {
       noteDoc = notes[m.id] || null;
       notesOk = true;
+      $("#mTr", body).innerHTML = transcriptHtml(m, noteDoc);
       if (!draftApplied) { rows = rowsOf(m, noteDoc); if (E) syncRec({ clean: true }); else mergeFromRecord(); $("#mNote", body).value = noteDoc?.note || ""; }
       base = snapshot();
       drawRows();
@@ -666,7 +682,8 @@ export function openMeetingForm({ id = null, studentNo = "", preset = null, from
       // 빈 칸은 임시 저장에서만 뺀다 (화면의 rows 는 그대로)
       rows: rows.filter((r) => r.q.trim() || r.memo.trim() || r.rk).map(({ id, q, memo, again, from, pend, pq, rk }) => ({ id, q, memo, again, ...(from ? { from } : {}), ...(pend ? { pend } : {}), ...(pq ? { pq } : {}), ...(rk ? { rk } : {}) })),
       answerSummary: f.answerSummary || "", good: f.good || "", improve: f.improve || "", nextGoal: f.nextGoal || "",
-      note: $("#mNote", body).value, shared: !!f.shared, toPq: $("#mToPq", body).checked, ...(E ? { rec: embed.extra.get() } : {}) };
+      note: $("#mNote", body).value, shared: !!f.shared, toPq: $("#mToPq", body).checked, ...(E ? { rec: embed.extra.get() } : {}),
+      ...(E && embed.tr && embed.tr.get().length ? { tr: embed.tr.get().map((x) => ({ ...x })) } : {}) };   // 원격 면접에서 받아쓴 대화 (창이 닫혀도 남게)
   };
   let base = snapshot();
   let draftApplied = false, draftChecked = false, draftTimer = null, finished = false;
@@ -691,6 +708,7 @@ export function openMeetingForm({ id = null, studentNo = "", preset = null, from
     if (d.type) $("select[name=type]", body).value = d.type;
     $$("#tList input", body).forEach((c) => c.checked = (d.teachers || []).includes(c.value));
     if (E && d.rec) embed.extra.set(d.rec);   // ① 물어봄·답 메모·↻ 도 돌려놓음
+    if (E && d.tr && embed.tr) embed.tr.set(d.tr);   // 받아쓴 대화도
     rows = (d.rows || []).map((r) => ({ id: r.id || newQid(), q: r.q || "", memo: r.memo || "", again: !!r.again, ...(r.from ? { from: r.from } : {}), ...(r.pend ? { pend: r.pend } : {}), ...(r.pq ? { pq: r.pq } : {}), ...(r.rk ? { rk: r.rk } : {}) }));
     syncRec({ clean: true });
     ["answerSummary", "good", "improve"].forEach((k) => { $(`textarea[name=${k}]`, body).value = d[k] || ""; });
@@ -754,6 +772,10 @@ export function openMeetingForm({ id = null, studentNo = "", preset = null, from
       shared: !!f.shared, planned: false, updatedAt: serverTimestamp(), updatedAtMs: Date.now()
     };
     const noteText = $("#mNote", body).value.trim();
+    // 원격 면접: 표시(remote)·통화 분 + 받아쓴 대화(선생님만 보는 메모 문서에). 이미 남긴 대화가 있으면 새 줄만 더함 (줄마다 i 로 구분)
+    const rmI = E && embed.remote ? embed.remote() : null;
+    const trNew = E && embed.tr ? embed.tr.get() : [];
+    if (rmI?.on || trNew.length) { data.remote = true; data.remoteMin = Math.max(Number(m?.remoteMin) || 0, rmI?.min || 0); }
     const toPq = $("#mToPq", body).checked && data.shared;
     const draftKey = keyNow();
     // 새 기록이라도, 일정 확정으로 미리 만들어진 '기록 전' 자리가 있으면 그 자리에 쓴다.
@@ -800,22 +822,30 @@ export function openMeetingForm({ id = null, studentNo = "", preset = null, from
     // 선생님만 보는 메모: 답 메모·다시·출처·선생님 메모가 하나도 없으면 문서를 두지 않는다
     // (지금 기록의 메모를 읽지 못했으면 덮어쓰지 않는다 — 있던 메모를 지울 수 있으므로)
     const fails = [];
+    let trSaved = 0;
     if (notesOk) {
-      const keep = qRows.some((r) => r.memo || r.again || r.from) || noteText;
+      const trOld = Array.isArray(noteDoc?.transcript) ? noteDoc.transcript : [], seen = new Set(trOld.map((x) => x.i));
+      let trAll = [...trOld, ...trNew.filter((x) => !seen.has(x.i))].map(({ i, who, role, tMs, text }) => ({ i: i || "", who: who || "", role: role === "s" ? "s" : "t", tMs: Number(tMs) || 0, text: String(text || "") }));
+      let trCut = !!noteDoc?.transcriptCut, trLen = 0;
+      for (let k = 0; k < trAll.length; k++) { trLen += trAll[k].text.length; if (trLen > TR_MAX) { trAll = trAll.slice(0, k); trCut = true; break; } }
+      trSaved = trAll.length;
+      const keep = qRows.some((r) => r.memo || r.again || r.from) || noteText || trAll.length;
       const ref = doc(db, "meetingNotes", savedId);
       try {
         if (keep) {
           const nd = { studentNo: no, stage: data.stage, date: data.date,
             items: qRows.map(({ id, q, memo, again, from, pend, pq }) => ({ id, q, memo, again: !!again, ...(from ? { from } : {}), ...(pend ? { pend } : {}), ...(pq ? { pq } : {}) })),
-            note: noteText, updatedAtMs: Date.now(), updatedBy: myName() || S.ctx.user.email };
+            note: noteText, updatedAtMs: Date.now(), updatedBy: myName() || S.ctx.user.email,
+            ...(trAll.length ? { transcript: trAll, ...(trCut ? { transcriptCut: true } : {}) } : {}) };
           await setDoc(ref, nd);
+          noteDoc = { id: savedId, ...nd };
           if (notesByNo[no]) notesByNo[no][savedId] = { id: savedId, ...nd };
         } else if (noteDoc || (notesByNo[no] && notesByNo[no][savedId])) {
           await deleteDoc(ref);
           if (notesByNo[no]) delete notesByNo[no][savedId];
         }
       } catch (err) { console.warn("선생님 메모 저장", err); fails.push("선생님 메모"); }
-    } else if (qRows.some((r) => r.memo || r.again) || noteText) fails.push("선생님 메모");
+    } else if (qRows.some((r) => r.memo || r.again) || noteText || trNew.length) fails.push("선생님 메모");
     // 학생부 질문(공개 전) 중 이 차수 것 → '내 생기부 면접'으로 옮기기 (공개할 때만). 받은 질문 넣기보다 먼저 — 같은 글이 두 번 들어가지 않게
     let pendMoved = 0;
     const pendList = (pend || []).filter((p) => Number(p.stage) === Number(data.stage));
@@ -842,7 +872,7 @@ export function openMeetingForm({ id = null, studentNo = "", preset = null, from
       // 창 안: 닫지 않고 '저장했어요' 칸으로 (학생부 화면이 그림)
       if (fails.length) toast(`기록은 저장했어요. 다만 ${fails.join("·")}를 저장하지 못했어요 — [기록 고치기]로 다시 저장해 주세요.`, "error", 10000);
       else if (!doneOk) toast("기록은 저장했습니다. 다만 일정을 '완료'로 표시하지 못했어요. 일정 탭에서 그 일정을 열어 [면접 완료]를 눌러 주세요.", "error", 9000);
-      embed.onSaved?.({ id: savedId, shared: data.shared, qN: qRows.length, pqAdded, pendMoved, againN: qRows.filter((r) => r.again).length, fails, doneOk, filledSlot });
+      embed.onSaved?.({ id: savedId, shared: data.shared, qN: qRows.length, pqAdded, pendMoved, againN: qRows.filter((r) => r.again).length, fails, doneOk, filledSlot, remote: !!data.remote, trN: trSaved });
     } else closeModal();
     if (E) { /* 알림은 아래에서 같이 */ }
     else if (fails.length) {

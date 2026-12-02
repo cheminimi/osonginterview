@@ -2,9 +2,10 @@
 // 실제 면접 일정(bookings·meetings·availability)과 완전히 따로 돈다: 그 목록은 읽지도 쓰지도 않는다 (사용자 결정 2026-11-12)
 //  선생님: 불가시간(초과근무와 겹치는 시간 등) 입력 → [입력 완료] → 공개되면 내 지도 일정·지도 일지(hwpx) 내려받기
 //  관리자: 제출 현황 → 설정 → [시간 배정](담당교사 그대로, 허용 시간대 안 무작위) → 검사 → [AI 내용 작성] → [공개]
+//  (2026-12-02) 선생님 서명: 한 번 그려 두면 지도 일지 모든 장의 '지도교사 이름 (인)' 칸에 들어감 — guidanceSign/{staffId} (본인·관리자만 읽음). 서명을 넣어야 본인 내려받기
 // 데이터: config/guidance · guidanceUnavail/{staffId}(날짜별 불가 30분 칸) · guidanceSubmit/{staffId} · guidanceRuns/{id} · guidanceNotes/{학번} · guidancePlan/{staffId}
 import {
-  db, collection, doc, getDoc, getDocs, setDoc, writeBatch,
+  db, collection, doc, getDoc, getDocs, setDoc, deleteDoc, writeBatch,
   $, $$, esc, toast, showError, confirmBox, aiCall, univName, announceFailed
 } from "./common.js";
 import { S, register, switchTab, myName, openModal, closeModal } from "./t-core.js";
@@ -55,6 +56,8 @@ body.nd .gd-sum span{padding:4px 10px;border-radius:999px;background:var(--soft,
 body.nd .gd-warn{color:#b45309}
 body.nd .gd-bad{color:#b91c1c;font-weight:700}
 body.nd .gd-ok{color:#15803d;font-weight:700}
+body.nd .gd-signview{border:1px solid var(--line);border-radius:12px;background:#fff;padding:10px;margin:8px 0;display:flex;justify-content:center}
+body.nd .gd-signview img{max-width:100%;max-height:120px;display:block}
 body.nd .gd table td.n,body.nd .gd table th.n{text-align:right}
 body.nd .gd-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 body.nd .gd-past{opacity:.55}
@@ -129,13 +132,15 @@ async function loadMine() {
   try {
     G.cfg = await loadCfg();
     if (me) {
-      const [un, sub, plan] = await Promise.all([
+      const [un, sub, sg, plan] = await Promise.all([
         getDoc(doc(db, "guidanceUnavail", me.id)),
         getDoc(doc(db, "guidanceSubmit", me.id)),
+        getDoc(doc(db, "guidanceSign", me.id)),
         G.cfg.publishedRunId ? getDoc(doc(db, "guidancePlan", me.id)) : Promise.resolve(null)
       ]);
       G.days = cleanDays(un.exists() ? un.data().days : {});
       G.submit = sub.exists() ? sub.data() : null;
+      G.sign = sg.exists() ? sg.data() : null; G.signEdit = false;
       G.plan = plan?.exists() ? plan.data() : null;
     }
   } catch (e) { showError(e, "지도 일지 불러오기"); }
@@ -154,8 +159,9 @@ function drawMine() {
     <p class="gd-lead">교사 수당 지급 서류(모의면접 결과 보고서)를 위한 지도 시간 배정이에요. <b>실제로 잡는 모의면접 일정과는 따로</b> 운영돼요.</p>
     <p class="gd-lead muted">지도기간 ${esc(dayLabel(cfg.periodStart))} ~ ${esc(dayLabel(cfg.periodEnd))} · 지도는 30분 칸 단위 · 평일 방과후 16:30~18:00 · 야자 19:00~21:30 · 주말 09:00~16:30</p></div>`;
   if (!me) { root.innerHTML = `<div class="gd">${pick}${intro}</div>`; bindWho(); return; }
-  root.innerHTML = `<div class="gd">${pick}${intro}${G.plan ? planHtml(me) : ""}${unavailHtml()}${submitHtml()}</div>`;
+  root.innerHTML = `<div class="gd">${pick}${intro}${G.plan && !G.sign?.sign ? signHtml(me) : ""}${G.plan ? planHtml(me) : ""}${G.plan && !G.sign?.sign ? "" : signHtml(me)}${unavailHtml()}${submitHtml()}</div>`;
   bindWho();
+  bindSign(me);
   bindUnavail(me);
   bindSubmit(me);
   $("#gdDown", root)?.addEventListener("click", () => downloadMine(me));
@@ -175,7 +181,8 @@ function planHtml(me) {
   const pages = pagesOf(rows);
   return `<div class="card"><h3>내 지도 일정 <span class="muted" style="font-weight:400;font-size:14px">공개 ${esc(fmtMs(G.plan.publishedAtMs))}</span></h3>
     <div class="gd-sum"><span>1차 ${a.r1}회</span><span>2차 ${a.r2}회</span><span>3차 ${a.r3}회</span><span>총 ${a.min}분 (${(a.min / 60).toFixed(1)}시간)</span><span>지도 일지 ${pages.length}장</span></div>
-    <button type="button" class="btn-primary" id="gdDown">지도 일지 내려받기 (한글 hwpx)</button>
+    <div class="gd-row"><button type="button" class="btn-primary" id="gdDown" ${G.sign?.sign ? "" : "disabled"}>지도 일지 내려받기 (한글 hwpx)</button>
+      ${G.sign?.sign ? '<span class="muted">모든 장에 내 서명이 들어가요.</span>' : '<span class="gd-warn" id="gdNeedSign">위 \'내 서명\'을 먼저 넣어 주세요. 서명을 넣어야 내려받을 수 있어요.</span>'}</div>
     <ul class="gd-list">${rows.map((r) => `<li class="${r.date < t ? "gd-past" : ""}"><span class="w">${esc(dayLabel(r.date))} ${esc(r.start)}~${esc(r.end)}</span>
       <span>${esc(r.round)}${r.role ? " " + esc(r.role) : ""}</span><span class="m">${esc(r.studentNo)} ${esc(r.studentName || "")}${r.partner ? ` · 함께: ${esc(r.partner)}` : ""}</span></li>`).join("")}</ul></div>`;
 }
@@ -258,7 +265,8 @@ async function downloadMine(me) {
   const btn = $("#gdDown", root); if (btn) btn.disabled = true;
   try {
     const p = G.plan;
-    await saveHwpx(me.name, p.rows || [], (no) => p.students?.[no] || {}, (no, r) => p.notes?.[no]?.[r] || "");
+    if (!G.sign?.sign) return toast("내 서명을 먼저 넣어 주세요.", "error");
+    await saveHwpx(me.name, p.rows || [], (no) => p.students?.[no] || {}, (no, r) => p.notes?.[no]?.[r] || "", G.sign.sign);
   } catch (e) { showError(e, "지도 일지 만들기"); }
   finally { if (btn) btn.disabled = false; }
 }
@@ -271,13 +279,53 @@ function saveBlob(name, data, type) {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
-async function hwpxBytes(teacher, rows, info, note) {
+async function hwpxBytes(teacher, rows, info, note, sign = "") {
   const t = await loadTemplate();
-  return buildHwpx(t, teacher, pagesOf(rows), info, note);
+  return buildHwpx(t, teacher, pagesOf(rows), info, note, sign);
 }
-async function saveHwpx(teacher, rows, info, note) {
+async function saveHwpx(teacher, rows, info, note, sign = "") {
   if (!rows.length) return toast("지도 일정이 없어요.", "error");
-  saveBlob(`지도 일지_${teacher}.hwpx`, await hwpxBytes(teacher, rows, info, note), "application/hwp+zip");
+  saveBlob(`지도 일지_${teacher}.hwpx`, await hwpxBytes(teacher, rows, info, note, sign), "application/hwp+zip");
+}
+
+// ---------- 내 서명 (2026-12-02) ----------
+function signHtml(me) {
+  const own = S.ctx.account?.key === me.id, sg = G.sign?.sign;
+  if (!own) return `<div class="card"><h3>서명</h3><p class="muted" style="margin:0">${sg ? `✓ ${esc(me.name)} 선생님이 서명을 넣었어요 (${esc(fmtMs(G.sign.updatedAtMs))}).` : `${esc(me.name)} 선생님이 아직 서명을 넣지 않았어요.`} 서명은 본인 계정으로만 넣을 수 있어요.</p></div>`;
+  if (sg && !G.signEdit) return `<div class="card" id="gdSignCard"><h3>내 서명 <span class="gd-ok" style="font-size:14px;font-weight:400">✓ 넣음 · ${esc(fmtMs(G.sign.updatedAtMs))}</span></h3>
+    <p class="gd-lead muted">지도 일지 모든 장의 '지도교사 ${esc(me.name)} (인)' 칸에 들어가요. 나와 관리자만 볼 수 있어요.</p>
+    <div class="gd-signview"><img id="gdSignImg" alt="내 서명" src="${esc(sg)}"></div>
+    <div class="gd-row"><button type="button" id="gdSignRedo">다시 그리기</button><button type="button" class="btn-sm" id="gdSignDel">서명 지우기</button></div></div>`;
+  return `<div class="card" id="gdSignCard"><h3>내 서명 ${sg ? "" : '<span class="gd-warn" style="font-size:14px;font-weight:400">아직 없음</span>'}</h3>
+    <p class="gd-lead muted">한 번만 그려 두면 지도 일지 모든 장의 '지도교사 ${esc(me.name)} (인)' 칸에 들어가요. 나와 관리자만 볼 수 있어요. <b>서명을 넣어야 지도 일지를 내려받을 수 있어요.</b></p>
+    <div class="pf-sign" id="gdSign"><canvas></canvas><div class="ph">여기에 서명 (손가락 · 펜 · 마우스)</div></div>
+    <div class="gd-row" style="margin-top:8px"><button type="button" id="gdSignClr">지우고 다시</button>${sg ? '<button type="button" id="gdSignNo">취소</button>' : ""}<span class="spacer" style="flex:1"></span><button type="button" class="btn-primary" id="gdSignSave" disabled>서명 저장</button></div></div>`;
+}
+let signPadObj = null;
+async function bindSign(me) {
+  signPadObj?.destroy?.(); signPadObj = null;
+  $("#gdSignRedo", root)?.addEventListener("click", () => { G.signEdit = true; drawMine(); });
+  $("#gdSignNo", root)?.addEventListener("click", () => { G.signEdit = false; drawMine(); });
+  $("#gdSignDel", root)?.addEventListener("click", async () => {
+    if (!(await confirmBox({ title: "서명을 지울까요?", what: "지우면 다시 넣기 전까지 지도 일지를 내려받을 수 없어요.", yes: "지우기" }))) return;
+    try { await deleteDoc(doc(db, "guidanceSign", me.id)); G.sign = null; G.signEdit = false; toast("서명을 지웠어요."); drawMine(); }
+    catch (e) { showError(e, "서명 지우기"); }
+  });
+  const wrap = $("#gdSign", root); if (!wrap) return;
+  const { signPad } = await import("./fee.js");
+  if (!wrap.isConnected) return;
+  const pad = signPadObj = signPad(wrap), save = $("#gdSignSave", root);
+  wrap.addEventListener("sign", () => { save.disabled = pad.length() < 60; });
+  $("#gdSignClr", root).onclick = () => pad.clear();
+  save.onclick = async () => {
+    const png = pad.png();
+    if (!png || pad.length() < 60) return toast("서명을 조금 더 크게 그려 주세요.", "error");
+    if (png.length > 280000) return toast("서명 그림이 너무 커요. 지우고 조금 작게 그려 주세요.", "error");
+    save.disabled = true;
+    const data = { name: me.name, sign: png, uid: S.ctx.user.uid, updatedAtMs: Date.now() };
+    try { await setDoc(doc(db, "guidanceSign", me.id), data); G.sign = data; G.signEdit = false; toast("서명을 저장했어요. 지도 일지 모든 장에 들어가요."); drawMine(); }
+    catch (e) { save.disabled = false; showError(e, "서명 저장"); }
+  };
 }
 
 // 학생 한 명의 지원 정보 (면접 대학 모두 · 1차 불합격 뺌) — 지도 일지 '지원정보'·'면접유형' 칸
@@ -310,7 +358,8 @@ export async function renderGuidanceAdmin(el) {
   el.innerHTML = `<div class="gd"><div class="card"><div class="muted">불러오는 중…</div></div></div>`;
   try {
     A.cfg = await loadCfg();
-    const [un, sub, notes] = await Promise.all([getDocs(collection(db, "guidanceUnavail")), getDocs(collection(db, "guidanceSubmit")), getDocs(collection(db, "guidanceNotes"))]);
+    const [un, sub, notes, sgs] = await Promise.all([getDocs(collection(db, "guidanceUnavail")), getDocs(collection(db, "guidanceSubmit")), getDocs(collection(db, "guidanceNotes")), getDocs(collection(db, "guidanceSign"))]);
+    A.signs = Object.fromEntries(sgs.docs.map((d) => [d.id, d.data()]));
     A.un = un.docs.map((d) => ({ id: d.id, ...d.data() }));
     A.subs = Object.fromEntries(sub.docs.map((d) => [d.id, d.data()]));
     A.notes = Object.fromEntries(notes.docs.map((d) => [d.id, d.data().r || {}]));
@@ -326,6 +375,7 @@ function teacherList() {
   S.students.forEach((s) => { const a = s.assign || {}; [a.s1, a.s2, a.s3a, a.s3b].forEach((n) => okName(n) && names.add(n)); });
   return [...names].sort((a, b) => a.localeCompare(b, "ko")).map((name) => ({ name, staff: S.staff.find((t) => t.name === name) || null }));
 }
+function signOfName(name) { const st = S.staff.find((t) => t.name === name); return (st && A.signs?.[st.id]?.sign) || ""; }
 function unOfName(name) {
   const st = S.staff.find((t) => t.name === name);
   return A.un.find((u) => (st && u.id === st.id) || (!st && u.staffName === name)) || null;
@@ -343,9 +393,9 @@ function drawAdmin() {
     <div class="card"><h3>지도 일지</h3><p class="gd-lead muted">수당 서류용 지도 시간 배정이에요. 실제 모의면접 일정·기록은 쓰지 않아요. 순서: 선생님 불가시간 입력 → 설정 확인 → [시간 배정] → 검사 0건 확인 → [AI 내용 작성] → [공개]</p></div>
     <div class="card"><div class="gd-row"><h3 style="margin:0">1. 제출 현황</h3><span class="${doneN === ts.length ? "gd-ok" : "gd-warn"}">${doneN} / ${ts.length}명 입력 완료</span>
       <span class="spacer" style="flex:1"></span><label class="gd-row"><input type="checkbox" id="gdColl" ${cfg.collecting ? "checked" : ""}> 선생님 입력 받기</label></div>
-      <div class="table-wrap"><table><thead><tr><th>선생님</th><th class="n">불가 날짜</th><th class="n">불가 칸</th><th>입력 완료</th><th>마지막 수정</th><th></th></tr></thead><tbody>
+      <div class="table-wrap"><table><thead><tr><th>선생님</th><th class="n">불가 날짜</th><th class="n">불가 칸</th><th>입력 완료</th><th>서명</th><th>마지막 수정</th><th></th></tr></thead><tbody>
       ${ts.map((t) => { const u = unOfName(t.name), s = t.staff && A.subs[t.staff.id], c = countOf(u?.days); const last = Math.max(0, u?.updatedAtMs || 0, s?.atMs || 0);
-        return `<tr><td><b>${esc(t.name)}</b>${t.staff ? "" : ' <span class="gd-bad">계정 없음</span>'}</td><td class="n">${c.days}일</td><td class="n">${c.slots}칸</td><td>${s?.done ? '<span class="gd-ok">✓ 완료</span>' : '<span class="muted">아직</span>'}</td><td>${esc(fmtMs(last))}</td>
+        return `<tr><td><b>${esc(t.name)}</b>${t.staff ? "" : ' <span class="gd-bad">계정 없음</span>'}</td><td class="n">${c.days}일</td><td class="n">${c.slots}칸</td><td>${s?.done ? '<span class="gd-ok">✓ 완료</span>' : '<span class="muted">아직</span>'}</td><td data-gdsg="${esc(t.name)}">${signOfName(t.name) ? '<span class="gd-ok">✓ 넣음</span>' : '<span class="muted">아직</span>'}</td><td>${esc(fmtMs(last))}</td>
         <td><button type="button" class="btn-sm" data-gdsee="${esc(t.name)}">달력 보기</button></td></tr>`; }).join("")}
       </tbody></table></div>
       <p class="muted">'계정 없음'인 선생님은 배정표 이름과 같은 이름의 교사 계정이 없어 입력·공개를 못 받아요 (② 교사 계정에서 이름 확인).</p></div>
@@ -475,7 +525,7 @@ function runHtml() {
     <div class="table-wrap"><table><thead><tr><th>선생님</th><th class="n">1차</th><th class="n">2차</th><th class="n">3차 1위원</th><th class="n">3차 2위원</th><th class="n">3차 총</th><th class="n">총 분</th><th class="n">시간</th><th class="n">지도 일지</th><th class="n">주 ${A.cfg.weeklyMax || 3}번 넘는 주</th><th></th></tr></thead><tbody>
     ${names.map((n) => { const a = ac[n] || z, t = tg[n] || z; return `<tr><td>${esc(n)}</td>${cell(a.r1, t.r1)}${cell(a.r2, t.r2)}${cell(a.r3a, t.r3a)}${cell(a.r3b, t.r3b)}${cell(a.r3, t.r3)}${cell(a.min, t.min)}<td class="n">${(a.min / 60).toFixed(1)}</td><td class="n">${pagesN(n)}장</td><td class="n">${over(n) ? `<span class="gd-warn">${over(n)}</span>` : 0}</td>
       <td><button type="button" class="btn-sm" data-gdhw="${esc(n)}">hwpx</button></td></tr>`; }).join("")}</tbody></table></div>
-    <div class="gd-row" style="margin-top:8px"><button type="button" id="gdCsv">전체 일정 CSV</button><button type="button" id="gdAll">선생님 전원 지도 일지 (zip)</button></div>
+    <div class="gd-row" style="margin-top:8px"><button type="button" id="gdCsv">전체 일정 CSV</button><button type="button" id="gdAll">선생님 전원 지도 일지 (zip)</button><span class="muted">서명을 넣은 선생님은 서명이 들어가요 (1. 제출 현황의 '서명' 칸).</span></div>
     <h4>5. 면접 내용 및 피드백 (AI 작성)</h4>
     <p class="muted">학생마다 지원 대학·전형과 학생부(있으면)를 보고 1·2·3차 글을 따로 만들어요. Claude Sonnet 5.5 · 학생 한 명에 약 100~200원, 92명이면 약 1만~2만 원 (추정 · 관리 ⑤ AI 사용 비용에 '지도 일지'로 쌓여요). 이름·학번은 보내지 않아요.</p>
     <div class="gd-row"><b>${haveNotes} / ${needNotes.length}명 작성됨</b><button type="button" class="btn-primary" id="gdAi" ${haveNotes === needNotes.length ? "disabled" : ""}>${haveNotes ? "남은 학생 AI 작성" : "AI 내용 작성"}</button><button type="button" id="gdNotes">학생별 글 보기·고치기</button></div>
@@ -488,7 +538,7 @@ function bindRun() {
   const el = A.el;
   if (!A.run) return;
   $$("[data-gdhw]", el).forEach((b) => b.onclick = async () => {
-    try { const n = b.dataset.gdhw; await saveHwpx(n, A.run.rows.filter((x) => x.teacher === n), (no) => studentInfo(S.students.find((s) => s.studentNo === no)), (no, rd) => A.notes[no]?.[rd] || ""); }
+    try { const n = b.dataset.gdhw; await saveHwpx(n, A.run.rows.filter((x) => x.teacher === n), (no) => studentInfo(S.students.find((s) => s.studentNo === no)), (no, rd) => A.notes[no]?.[rd] || "", signOfName(n)); if (!signOfName(n)) toast(`${n} 선생님은 아직 서명을 넣지 않아 서명 없이 받았어요.`, "error", 6000); }
     catch (e) { showError(e, "지도 일지 만들기"); }
   });
   $("#gdCsv", el).onclick = () => exportCsv(A.run.rows);
@@ -510,8 +560,10 @@ async function downloadAll() {
   try {
     const names = [...new Set(A.run.rows.map((r) => r.teacher))].sort((a, b) => a.localeCompare(b, "ko"));
     const files = [];
-    for (const n of names) files.push({ name: `지도 일지_${n}.hwpx`, data: await hwpxBytes(n, A.run.rows.filter((x) => x.teacher === n), (no) => studentInfo(S.students.find((s) => s.studentNo === no)), (no, rd) => A.notes[no]?.[rd] || "") });
+    for (const n of names) files.push({ name: `지도 일지_${n}.hwpx`, data: await hwpxBytes(n, A.run.rows.filter((x) => x.teacher === n), (no) => studentInfo(S.students.find((s) => s.studentNo === no)), (no, rd) => A.notes[no]?.[rd] || "", signOfName(n)) });
     saveBlob(`지도 일지_전체_${today()}.zip`, zipStore(files), "application/zip");
+    const noSign = names.filter((n) => !signOfName(n));
+    if (noSign.length) toast(`서명을 아직 넣지 않은 선생님 ${noSign.length}명(${noSign.slice(0, 4).join(", ")}${noSign.length > 4 ? " …" : ""})은 서명 없이 들어갔어요.`, "error", 9000);
   } catch (e) { showError(e, "지도 일지 묶기"); }
   finally { btn.disabled = false; }
 }

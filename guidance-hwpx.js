@@ -29,14 +29,15 @@ function topParagraphs(body) {
 }
 
 // ---------- 칸(<hp:tc>) 하나에 글 넣기: 여러 줄이면 문단 여러 개 ----------
-function setCell(tc, lines) {
+function setCell(tc, lines, st = null) {   // st: { cp, pp } 를 주면 그 글자·문단 모양으로
   const a = tc.indexOf(">", tc.indexOf("<hp:subList")) + 1, b = tc.lastIndexOf("</hp:subList>");
   const inner = tc.slice(a, b);
-  const pOpen = inner.match(/<hp:p [^>]*>/)[0].replace(/pageBreak="1"/, 'pageBreak="0"');
+  let pOpen = inner.match(/<hp:p [^>]*>/)[0].replace(/pageBreak="1"/, 'pageBreak="0"');
+  if (st) pOpen = pOpen.replace(/paraPrIDRef="\d+"/, `paraPrIDRef="${st.pp}"`);
   const firstP = inner.slice(0, inner.indexOf("</hp:p>"));
   const ctrls = firstP.match(/<hp:run charPrIDRef="\d+"><hp:ctrl>[\s\S]*?<\/hp:ctrl><\/hp:run>/g) || [];
   const textRuns = [...firstP.matchAll(/<hp:run charPrIDRef="(\d+)"(\/>|>(?!<hp:ctrl>))/g)];
-  const cp = (textRuns[textRuns.length - 1] || firstP.match(/<hp:run charPrIDRef="(\d+)"/))[1];
+  const cp = st ? st.cp : (textRuns[textRuns.length - 1] || firstP.match(/<hp:run charPrIDRef="(\d+)"/))[1];
   const run = (t) => t ? `<hp:run charPrIDRef="${cp}"><hp:t>${xmlEsc(t)}</hp:t></hp:run>` : `<hp:run charPrIDRef="${cp}"/>`;
   const list = lines.length ? lines : [""];
   const ps = list.map((t, i) => pOpen + (i ? "" : ctrls.join("")) + run(t) + "</hp:p>").join("");
@@ -58,7 +59,62 @@ export const ROUND_HEAD = { "1차": "1차 학생부 분석 지도 (60분)", "2�
  * note(studentNo, round) → '면접 내용 및 피드백' 글 (줄바꿈 가능)
  * → { files:{경로:글자}, pages:n }
  */
-export function fillSection(t, teacher, pages, info, note) {
+// ---------- 지도교사 서명 그림 (2026-12-02) ----------
+// '이름  [서명] (인)' — 글자처럼 줄 안에 놓는다. 칸(너비 15501 · 높이 4096)을 넘지 않게 가로 5400 · 세로 2400 안에 맞춘다. 단위 1/7200 인치 (화면 1px = 75)
+const SIGN_W = 5400, SIGN_H = 1800;   // 세로 1800: 지도교사 칸(4096)이 늘지 않는 높이
+function pngSizeOf(u8) { if (!u8 || u8.length < 24 || u8[1] !== 0x50 || u8[2] !== 0x4e) return null; const dv = new DataView(u8.buffer, u8.byteOffset); return { w: dv.getUint32(16), h: dv.getUint32(20) }; }
+function dataUrlToBytes(url) { const b = atob(String(url).split(",")[1] || ""); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
+function signPicXml(w, h, k) {
+  const sc = Math.min(SIGN_W / w, SIGN_H / h), W = Math.max(300, Math.round(w * sc)), H = Math.max(300, Math.round(h * sc)), ow = w * 75, oh = h * 75;
+  return `<hp:pic id="${1930000000 + k}" zOrder="${10 + k}" numberingType="PICTURE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="${730000000 + k}" reverse="0"><hp:offset x="0" y="0"/><hp:orgSz width="${ow}" height="${oh}"/><hp:curSz width="${W}" height="${H}"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="${Math.round(W / 2)}" centerY="${Math.round(H / 2)}" rotateimage="0"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:scaMatrix e1="${(W / ow).toFixed(6)}" e2="0" e3="0" e4="0" e5="${(H / oh).toFixed(6)}" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo><hc:img binaryItemIDRef="sign1" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/><hp:imgRect><hc:pt0 x="0" y="0"/><hc:pt1 x="${ow}" y="0"/><hc:pt2 x="${ow}" y="${oh}"/><hc:pt3 x="0" y="${oh}"/></hp:imgRect><hp:imgClip left="0" right="${ow}" top="0" bottom="${oh}"/><hp:inMargin left="0" right="0" top="0" bottom="0"/><hp:imgDim dimwidth="${ow}" dimheight="${oh}"/><hp:effects/><hp:sz width="${W}" widthRelTo="ABSOLUTE" height="${H}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="1" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="0" right="0" top="0" bottom="0"/></hp:pic>`;
+}
+
+// ---------- 한 장이 한 쪽에 들어오게 (2026-12-02) ----------
+// 양식은 쪽에 꽉 차 있다(남는 높이 약 700). 위쪽 칸(성명·지원정보·면접유형)은 글이 두 줄 이상이면 줄 수만큼 늘어나므로,
+// 그만큼 맨 아래 '면접 내용 및 피드백' 칸(높이 52030)을 줄여 표 전체 높이를 지킨다. 글자 12pt · 줄 간격 180% → 한 줄 2160.
+const BODY_H = 52030, TBL_H = 65100, LINE_H = 2160, SAFE_H = 2500, SIDE_W = 14300, BODY_MIN = 20000;
+const charW = (ch) => (ch.codePointAt(0) > 0x2e7f ? 1200 : ch === " " ? 500 : 680);
+/** 칸 너비 w 에 글 t 가 몇 줄인지 어림 (낱말 단위로 넘김 — 양식의 줄 나눔 설정과 같게) */
+export function linesOf(t, w = SIDE_W, k = 1) {   // k: 글자 크기 비율 (12pt = 1)
+  let lines = 0;
+  for (const para of String(t || "").split("\n")) {
+    let x = 0; lines++;
+    for (const word of para.split(" ")) {
+      let ww = [...word].reduce((n, ch) => n + charW(ch) * k, 0);
+      if (x && x + 500 * k + ww > w) { lines++; x = 0; }
+      while (ww > w) { lines++; ww -= w; }   // 칸보다 긴 낱말은 잘려 넘어감
+      x += (x ? 500 * k : 0) + ww;
+    }
+  }
+  return Math.max(1, lines);
+}
+
+// '면접 내용 및 피드백' 글이 길면 글자 크기·줄 간격을 차례로 줄인다 (양식 12pt·180% → 가장 작게 8pt·130%)
+export const FIT_STEPS = [[1200, 180], [1100, 160], [1000, 160], [1000, 140], [900, 140], [900, 130], [800, 130]];
+const BODY_W = 19800, BODY_K = 0.95;   // 칸 글 너비 20332 · 양식 글자 장평 90% — 조금 넉넉히 잡음
+/** 글(문단 배열)이 높이 h 안에 들어오는 첫 단계 번호. 끝까지 안 들어오면 마지막 단계 */
+export function fitStep(paras, h) {
+  for (const [i, [sz, pct]] of FIT_STEPS.entries()) {
+    const n = paras.reduce((m, t) => m + linesOf(t, BODY_W, sz / 1200 * BODY_K), 0);
+    if ((n + 1) * sz * pct / 100 + 300 <= h) return i;
+  }
+  return FIT_STEPS.length - 1;
+}
+/** 본문 칸의 글자·문단 모양(cp0·pp0)을 본떠 작은 모양들을 header.xml 에 더한다 → { header, cp: {크기: 번호}, pp: {줄 간격: 번호} } */
+export function fitStyles(header, cp0, pp0) {
+  const grab = (tag, id) => { const m = header.match(new RegExp(`<hh:${tag} id="${id}"[\\s\\S]*?</hh:${tag}>`)); if (!m) throw new Error("양식 모양이 예상과 달라요 (글자·문단 모양)"); return m[0]; };
+  const cnt = (list) => Number(header.match(new RegExp(`<hh:${list} itemCnt="(\\d+)"`))[1]);
+  const c0 = grab("charPr", cp0), p0 = grab("paraPr", pp0), cp = { 1200: cp0 }, pp = { 180: pp0 };
+  let nc = cnt("charProperties"), np = cnt("paraProperties"), cs = "", ps = "";
+  for (const sz of [...new Set(FIT_STEPS.map((x) => x[0]))]) if (!cp[sz]) { cp[sz] = String(nc); cs += c0.replace(/id="\d+" height="\d+"/, `id="${nc++}" height="${sz}"`); }
+  for (const pct of [...new Set(FIT_STEPS.map((x) => x[1]))]) if (!pp[pct]) { pp[pct] = String(np); ps += p0.replace(/id="\d+"/, `id="${np++}"`).replace(/(<hh:lineSpacing type="PERCENT" value=")\d+"/g, `$1${pct}"`); }
+  const h = header.replace(/<hh:charProperties itemCnt="\d+"/, `<hh:charProperties itemCnt="${nc}"`).replace("</hh:charProperties>", cs + "</hh:charProperties>")
+    .replace(/<hh:paraProperties itemCnt="\d+"/, `<hh:paraProperties itemCnt="${np}"`).replace("</hh:paraProperties>", ps + "</hh:paraProperties>");
+  return { header: h, cp, pp };
+}
+
+/** signSize: { w, h } 를 주면 지도교사 칸에 서명 그림(BinData sign1)을 넣는다 */
+export function fillSection(t, teacher, pages, info, note, signSize = null) {
   const sec = t["Contents/section0.xml"];
   const a = sec.indexOf(">", sec.indexOf("<hs:sec")) + 1, z = sec.lastIndexOf("</hs:sec>");
   const tops = topParagraphs(sec.slice(a, z));
@@ -66,6 +122,7 @@ export function fillSection(t, teacher, pages, info, note) {
   const [p0, p1, p2, p3] = tops;
   const cells = (tbl) => [...tbl.matchAll(/<hp:tc [^>]*>[\s\S]*?<\/hp:tc>/g)];
   const tblId = Number((p3.match(/<hp:tbl id="(\d+)"/) || [])[1] || 1000);
+  const ST = bodyStyles(t);
   const out = [];
   pages.forEach((pg, k) => {
     const side = (r) => r ? {
@@ -78,14 +135,26 @@ export function fillSection(t, teacher, pages, info, note) {
       [C.noL]: [L.no], [C.noR]: [R.no], [C.nameL]: [L.name], [C.nameR]: [R.name], [C.univL]: [L.univ], [C.univR]: [R.univ],
       [C.typeL]: [L.type], [C.typeR]: [R.type], [C.bodyL]: L.body, [C.bodyR]: R.body
     };
+    // 위쪽 칸이 늘어나는 만큼 아래 칸을 줄인다
+    const extra = [[L.name, R.name], [L.univ, R.univ], [L.type, R.type]].reduce((n, [a, b]) => n + (Math.max(linesOf(a), linesOf(b)) - 1) * LINE_H, 0);
+    const bodyH = Math.max(BODY_MIN, BODY_H - SAFE_H - extra);
+    const [fsz, fpct] = FIT_STEPS[Math.max(fitStep(L.body, bodyH), fitStep(R.body, bodyH))];   // 두 칸 가운데 더 긴 쪽에 맞춤
+    const bodySt = fsz === 1200 && fpct === 180 ? null : { cp: ST.cp[fsz], pp: ST.pp[fpct] };
     let tbl = p3, shift = 0;
     for (const [i, m] of cells(p3).entries()) {
       if (!(i in val)) continue;
-      const nw = setCell(m[0], val[i].filter((x) => x !== undefined));
+      const nw = setCell(m[0], val[i].filter((x) => x !== undefined), i === C.bodyL || i === C.bodyR ? bodySt : null);
       tbl = tbl.slice(0, m.index + shift) + nw + tbl.slice(m.index + shift + m[0].length);
       shift += nw.length - m[0].length;
     }
     tbl = tbl.replace(/<hp:tbl id="\d+"/, `<hp:tbl id="${tblId + k}"`);
+    if (tbl.split(`height="${BODY_H}"`).length !== 4) throw new Error("양식 모양이 예상과 달라요 (면접 내용 칸 높이)");
+    tbl = tbl.split(`height="${BODY_H}"`).join(`height="${bodyH}"`).replace(`height="${TBL_H}" heightRelTo`, `height="${TBL_H - (BODY_H - bodyH)}" heightRelTo`);
+    if (signSize) {   // '이름  (인)' → '이름  ' + 서명 그림 + ' (인)'
+      const mark = `<hp:t>${xmlEsc(`${teacher}  (인)`)}</hp:t></hp:run>`, at = tbl.indexOf(mark);
+      const cp = at < 0 ? null : (tbl.slice(0, at).match(/<hp:run charPrIDRef="(\d+)">$/) || [])[1];
+      if (cp) tbl = tbl.slice(0, at) + `<hp:t>${xmlEsc(teacher)}  </hp:t></hp:run><hp:run charPrIDRef="${cp}">${signPicXml(signSize.w, signSize.h, k)}<hp:t/></hp:run><hp:run charPrIDRef="${cp}"><hp:t> (인)</hp:t></hp:run>` + tbl.slice(at + mark.length);
+    }
     if (k === 0) out.push(p0.replace(/<hp:t>[^<]*<\/hp:t>/, "<hp:t></hp:t>"), p1, p2, tbl);   // 첫 쪽: 쪽 설정 문단 그대로, '[양식]' 글만 지움
     else out.push(p1.replace(/pageBreak="0"/, 'pageBreak="1"'), p1, p2, tbl);
   });
@@ -94,8 +163,24 @@ export function fillSection(t, teacher, pages, info, note) {
   return sec.slice(0, a) + body + sec.slice(z);
 }
 
-export function buildHwpx(t, teacher, pages, info, note) {
-  const files = { ...t, "Contents/section0.xml": fillSection(t, teacher, pages, info, note) };
+/** 본문 칸(양식 31번째 칸)의 글자·문단 모양 번호를 읽어 작은 모양들을 더한 header */
+function bodyStyles(t) {
+  const tc = [...t["Contents/section0.xml"].matchAll(/<hp:tc [^>]*>[\s\S]*?<\/hp:tc>/g)][C.bodyL];
+  const pp0 = tc && (tc[0].match(/<hp:p [^>]*paraPrIDRef="(\d+)"/) || [])[1], cp0 = tc && (tc[0].match(/<hp:run charPrIDRef="(\d+)"/) || [])[1];
+  if (!pp0 || !cp0) throw new Error("양식 모양이 예상과 달라요 (면접 내용 칸)");
+  return fitStyles(t["Contents/header.xml"], cp0, pp0);
+}
+
+/** sign: 선생님 서명 그림(data:image/png…) — 있으면 모든 장의 지도교사 칸에 넣는다 */
+export function buildHwpx(t, teacher, pages, info, note, sign = "") {
+  const png = sign ? dataUrlToBytes(sign) : null, sz = png ? pngSizeOf(png) : null, has = !!(sz && sz.w > 0 && sz.h > 0);
+  const files = { ...t, "Contents/section0.xml": fillSection(t, teacher, pages, info, note, has ? sz : null), "Contents/header.xml": bodyStyles(t).header };
+  if (has) {
+    const hpf = files["Contents/content.hpf"], at = '<opf:item id="section0"';
+    if (hpf.split(at).length !== 2) throw new Error("양식 모양이 예상과 달라요 (파일 목록)");
+    files["Contents/content.hpf"] = hpf.replace(at, '<opf:item id="sign1" href="BinData/sign1.png" media-type="image/png" isEmbeded="1"/>' + at);
+    files["BinData/sign1.png"] = png;
+  }
   files["Preview/PrvText.txt"] = `2027 대입 모의면접 결과 보고서 - ${teacher} (${pages.length}쪽)`;
   const order = ["mimetype", ...Object.keys(files).filter((f) => f !== "mimetype")];
   return zipStore(order.map((name) => ({ name, data: files[name] })));

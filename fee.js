@@ -20,7 +20,7 @@ export const telFmt = (v) => { const d = String(v || "").replace(/\D/g, ""); ret
 export const accDigits = (v) => String(v || "").replace(/\D/g, "");
 
 // ---- 서명 칸: 캔버스 · 포인터 이벤트(손가락·펜·마우스) · 고해상도 화면 대응
-function signPad(wrap) {
+export function signPad(wrap) {
   const cv = $("canvas", wrap), ph = $(".ph", wrap), ctx = cv.getContext("2d");
   let len = 0, drawing = false, last = null, box = null;
   const fit = () => {

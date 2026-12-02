@@ -338,6 +338,17 @@ service cloud.firestore {
       allow read: if isAdmin() || isStaffSelf(sid);
       allow write: if (isAdmin() || isStaffSelf(sid)) && (request.resource == null || gdUnavailOk(sid, request.resource.data));
     }
+    // (2026-12-02) 지도 일지에 넣는 선생님 서명 그림 (문서 ID = staffId). 본인·관리자만 읽기, 쓰기는 본인만(지우기는 관리자도)
+    match /guidanceSign/{sid} {
+      allow read: if isAdmin() || isStaffSelf(sid);
+      allow delete: if isAdmin() || isStaffSelf(sid);
+      allow create, update: if isStaffSelf(sid)
+        && request.resource.data.keys().hasOnly(['name', 'sign', 'uid', 'updatedAtMs'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.sign is string && request.resource.data.sign.size() < 300000
+        && request.resource.data.sign.matches('^data:image/png;base64,[A-Za-z0-9+/=]+$')
+        && request.resource.data.updatedAtMs is number;
+    }
     // 입력 완료 표시 (문서 ID = staffId)
     match /guidanceSubmit/{sid} {
       allow read: if isAdmin() || isStaffSelf(sid);

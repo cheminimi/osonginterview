@@ -2779,3 +2779,26 @@ body.nd .rm-call[hidden] { display: none; }
 body.nd .rm-call b { font-size: 1.05rem; } body.nd .rm-call .sub { color: #c9ced8; font-size: .86rem; }
 body.nd .rm-call .tx { flex: 1; min-width: 180px; display: grid; gap: 2px; }
 body.nd .rm-call button { background: #dbe97f; color: #121316; border-color: #dbe97f; font-weight: 800; }
+
+/* ===== 면접 후기 원고료 · 개인정보 동의서 (2026-12-02, pf-) — 학생 화면 · 관리 ⑪ ===== */
+body.nd .pf-hero { border: 1px solid var(--accent-line); background: var(--accent-faint); border-radius: var(--radius); padding: 14px 16px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+body.nd .pf-hero b { display: block; } body.nd .pf-hero span { color: var(--ink-3); font-size: .86rem; }
+body.nd .pf-okrow { display: flex; align-items: center; gap: 10px; background: var(--ok-bg); color: var(--ok); border-radius: 12px; padding: 9px 12px; margin: 10px 0 6px; flex-wrap: wrap; }
+body.nd .pf-okrow > span { flex: 1; min-width: 0; }
+body.nd .pf-doc { border: 1px solid var(--line); border-radius: 12px; background: #fff; padding: 12px 14px; font-size: .88rem; line-height: 1.6; max-height: 210px; overflow: auto; }
+body.nd .pf-doc h4 { margin: 0 0 6px; font-size: .92rem; } body.nd .pf-doc ul { margin: 0 0 6px; padding-left: 18px; }
+body.nd .pf-pick { display: flex; gap: 6px; } body.nd .pf-pick button { flex: 1; }
+body.nd .pf-lock { display: flex; gap: 8px; align-items: flex-start; font-size: .82rem; color: var(--ok); background: var(--ok-bg); border-radius: 10px; padding: 8px 10px; line-height: 1.5; }
+body.nd .pf-warn { font-size: .82rem; color: #8a5a00; background: #fff4d6; border-radius: 10px; padding: 8px 10px; line-height: 1.5; }
+body.nd .pf-warn[hidden], body.nd .pf-okrow[hidden] { display: none; }
+body.nd .pf-sign { border: 1.5px dashed var(--accent-line); border-radius: 12px; background: #fff; position: relative; height: 170px; touch-action: none; }
+body.nd .pf-sign canvas { width: 100%; height: 100%; display: block; border-radius: 12px; cursor: crosshair; touch-action: none; }
+body.nd .pf-sign .ph { position: absolute; inset: 0; display: grid; place-items: center; color: var(--ink-3); pointer-events: none; font-size: .9rem; }
+body.nd .pf-sign .ph[hidden] { display: none; }
+@media (min-width: 721px) { body.nd .pf-sign { height: 220px; } body.nd #feeBox { max-width: 760px; margin: 0 auto; } }
+body.nd .pf-sum { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; font-size: .92rem; margin: 0; }
+body.nd .pf-sum dt { color: var(--ink-3); } body.nd .pf-sum dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+body.nd .pf-kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+body.nd .pf-kpi { border: 1px solid var(--line); background: #fff; border-radius: 12px; padding: 10px 12px; }
+body.nd .pf-kpi small { display: block; color: var(--ink-3); font-weight: 700; font-size: .74rem; } body.nd .pf-kpi b { font-size: 1.3rem; }
+@media (max-width: 720px) { body.nd .pf-kpis { grid-template-columns: repeat(2, 1fr); } }

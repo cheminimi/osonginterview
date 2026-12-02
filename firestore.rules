@@ -55,6 +55,55 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    // (2026-12-02) 초기 비밀번호: 관리자만 읽고 쓰는 곳. 문서 id = s_학번 | t_staffId, { initialPw, issuedAtMs }
+    //   예전에는 staff·students 문서에 있어 선생님 누구나 다른 사람의 초기 비밀번호를 읽을 수 있었음 (보안 감사 F1).
+    //   선생님·동기화 계정·학생은 읽지도 쓰지도 못함. 백업·시트 동기화 목록에도 없음
+    match /secrets/{id} {
+      allow read, write: if isAdmin();
+    }
+
+    // ================= 면접 후기 원고료 · 개인정보 동의서 (2026-12-02) =================
+    // 연락처·계좌·서명은 학생 기기에서 잠근 덩어리(enc)로만 온다. 푸는 열쇠는 관리자의 '내려받기 비밀번호'로 잠겨 있음(feeAdmin/key).
+    // 읽기: 학생 본인(자기 학번) · 관리자만. 다른 선생님·동기화 계정은 못 읽음 (isStaff 가 아니라 isAdmin). 백업·시트 동기화 목록에도 없음
+    function feeCfg() { return get(/databases/$(database)/documents/config/fee).data; }
+    // 방금 본인 확인(비밀번호 다시 입력)을 했는지 — 토큰의 auth_time(초)이 10분 안
+    function recentAuth() { return request.time.toMillis() / 1000 - request.auth.token.auth_time < 600; }
+    function feeEncOk(d, c) {
+      return d.enc.keys().hasOnly(['keyId', 'ek', 'iv', 'ct']) && d.enc.keyId == c.keyId
+        && d.enc.ct is string && d.enc.ct.size() <= 400000 && d.enc.ek is string && d.enc.ek.size() <= 1000 && d.enc.iv is string && d.enc.iv.size() <= 40
+        && d.hint.keys().hasOnly(['tel4', 'acc4']) && d.hint.tel4 is string && d.hint.tel4.size() <= 4 && d.hint.acc4 is string && d.hint.acc4.size() <= 4;
+    }
+    function feeFormOk(no) {
+      let d = request.resource.data;
+      let c = feeCfg();
+      return d.keys().hasOnly(['studentNo', 'uid', 'agree', 'enc', 'hint', 'submittedAt', 'n'])
+        && d.studentNo == no && d.uid == request.auth.uid && d.agree is bool
+        && c.open == true && request.time.toMillis() >= c.fromMs && request.time.toMillis() <= c.toMs
+        && d.submittedAt == request.time && d.n is int
+        && recentAuth()
+        && (d.agree == false ? (!('enc' in d) && !('hint' in d)) : feeEncOk(d, c));
+    }
+    match /feeForms/{no} {
+      allow get: if isAdmin() || isStudent(no);
+      allow list, delete: if isAdmin();
+      allow create: if isStudent(no) && feeFormOk(no) && request.resource.data.n == 1;
+      allow update: if isStudent(no) && feeFormOk(no) && request.resource.data.n == resource.data.n + 1;
+    }
+    // 내려받기 비밀번호로 잠근 개인키. 관리자만 — 읽을 때는 방금 본인 확인까지
+    match /feeAdmin/{id} {
+      allow read: if isAdmin() && recentAuth();
+      allow write: if isAdmin();
+    }
+    // 기록: 만들기만 (고치기·지우기 없음). 학생은 자기 학번의 제출·다시 제출만, 관리자는 전부. 읽기는 관리자
+    match /feeLogs/{id} {
+      allow read: if isAdmin();
+      allow create: if request.resource.data.keys().hasOnly(['type', 'studentNo', 'byUid', 'at', 'n'])
+        && request.resource.data.byUid == request.auth.uid && request.resource.data.at == request.time
+        && (isAdmin() ? request.resource.data.type in ['open', 'period', 'pause', 'submit', 'resubmit', 'download', 'delete']
+            : (isStudent(request.resource.data.studentNo) && request.resource.data.type in ['submit', 'resubmit']));
+      allow update, delete: if false;
+    }
+
     // 지도교사
     match /staff/{sid} {
       allow read: if isStaff();
@@ -263,7 +312,8 @@ service cloud.firestore {
     // 시트 동기화 설정 등. 'schedule'(시간표·장소·동기화 주소)은 학생도 읽기
     match /config/{docId} {
       // push: 웹 푸시 공개 키 (원래 공개되는 값 · 학생도 읽어야 알림을 켤 수 있음)
-      allow read: if isStaff() || (docId in ['schedule', 'push'] && hasAcct());
+      // fee: 원고료 동의서 받는 기간·공개키 (공개돼도 되는 값 — 학생이 읽어야 화면이 뜨고 잠글 수 있음)
+      allow read: if isStaff() || (docId in ['schedule', 'push', 'fee'] && hasAcct());
       allow write: if isAdmin();
     }
     // 면접 부스: 등록된 부스 PC 목록 (항목 이름은 PC 키의 SHA-256 해시 — 키 자체는 없음)

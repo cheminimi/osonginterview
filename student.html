@@ -165,6 +165,7 @@
     <div id="rmCall" class="rm-call" hidden></div>
     <div id="homeBody"></div>
     <div id="rvForm" hidden></div>
+    <div id="feeBox" hidden></div>
   </section>
 
   <section data-panel="practice" hidden>
@@ -211,6 +212,7 @@ import {
 import { mountSchedule, BOOK_STAGES, stageTeachers, stageLeft, stageShort, ACTIVE, DONE, STATUS } from "./schedule.js";
 import { isBoothSession, boothViewHtml, aiReportState, replaceAiReport } from "./booth-view.js";
 import { mathHtml, richHtml } from "./math.js";
+import { initFee } from "./fee.js";
 import { mountBoothBooking, mountSchedSwitch } from "./booth-booking.js";
 import { mountStudyBooking } from "./study-booking.js";
 import { registerSW, mountInstallTip, showInstallTipAgain, isStandalone } from "./pwa.js";
@@ -234,6 +236,14 @@ try {
 } catch (e) { showError(e, "데이터 불러오기"); }
 $("#main").hidden = false;
 $("#tabs").hidden = false;
+
+// ---- 면접 후기 원고료 동의서 (2026-12-02, fee.js): 받는 기간 동안 후기를 쓴 학생에게만. 화면은 홈 탭 안의 #feeBox
+const fee = initFee({
+  user, me, authCtx: ctx, reviews: () => reviews, box: $("#feeBox"),
+  show: (on) => { $("#feeBox").hidden = !on; if (on) { $("#rvForm").hidden = true; $("#rvForm").innerHTML = ""; $("#homeBody").hidden = true; switchTab("home"); } else { $("#homeBody").hidden = false; renderHome(); window.scrollTo({ top: 0, behavior: "instant" }); } },
+  backLabel: (b) => { b.innerHTML = `${icon("back", 18)} 홈`; },
+  onChange: () => { try { if (!$("#homeBody").hidden) renderHome(); } catch (_) { /* 홈 준비 전 — 준비되면 그려짐 */ } }
+});
 
 // ---- 계정 메뉴 (오른쪽 위 동그라미)
 const teacherLine = BOOK_STAGES.map((sg) => { const t = stageTeachers(me, sg.key); return t.length ? `${sg.short} ${t.join("·")}` : ""; }).filter(Boolean).join(", ");
@@ -269,7 +279,8 @@ async function togglePush() {
 refreshPush(ctx).then(mountMenu, mountMenu);
 // 알림을 눌러서 들어오면 해당 탭으로
 onPushOpen((url) => {
-  if (/feedback/.test(url)) switchTab("feedback");
+  if (/#fee/.test(url)) { switchTab("home"); fee.open(); }
+  else if (/feedback/.test(url)) switchTab("feedback");
   else if (/schedule/.test(url)) { toInterview(); switchTab("schedule"); }
   else switchTab("home");
 });
@@ -711,7 +722,7 @@ function starsHtml(name, n) {
   return `<span class="stars" data-star="${name}">${[1, 2, 3, 4, 5].map((i) => `<button type="button" class="st${i <= n ? " on" : ""}" data-v="${i}"
     aria-label="${i}점">${icon("star", 22)}</button>`).join("")}</span>`;
 }
-function openReview(id) {
+function openReview(id, { saved = false } = {}) {
   const u = uniOf(id);
   if (!u) return toast("면접 정보를 찾지 못했어요. 새로고침해 보세요.", "error");
   const r = reviewOf(u) || {};
@@ -720,6 +731,7 @@ function openReview(id) {
     <div class="sub-head"><button type="button" class="btn-sm btn-back" id="rvBack"></button><h2 style="margin:0">면접 후기</h2></div>
     <div class="rv-head"><b>${esc(u.univ || "")} ${esc(u.dept || "")}</b>
       <span>${esc([u.admission, u.format].filter(Boolean).join(" · "))}${u.date ? " · " + fmtDay(u.date) : ""}</span></div>
+    ${fee.heroHtml(saved)}
     <div class="rv-note">선생님만 봅니다. 다른 학생에게는 보이지 않아요.<br>
       빈칸으로 두어도 괜찮아요 — 기억나는 것만 적으면 됩니다.</div>
     <div class="field"><label for="rvP">면접 절차 및 진행 방식</label>
@@ -779,6 +791,7 @@ function openReview(id) {
 
   const close = () => { box.hidden = true; box.innerHTML = ""; $("#homeBody").hidden = false; renderHome(); window.scrollTo({ top: 0, behavior: "instant" }); };
   $("#rvBack", box).onclick = close;
+  fee.bind(box);
   $("#rvCancel", box).onclick = close;
   $("#rvSave", box).onclick = async () => {
     const btn = $("#rvSave", box); btn.disabled = true;
@@ -803,7 +816,8 @@ function openReview(id) {
       await setDoc(doc(db, "reviews", rid), data);
       reviews = [...reviews.filter((x) => x.id !== rid), { id: rid, ...data }];
       toast("후기를 저장했어요. 고마워요!");
-      close();
+      // 원고료 동의서를 받는 기간이고 아직 안 냈으면, 후기 화면 위에 [동의서 쓰기] 안내를 보여 준다 (어느 대학 후기에서 눌러도 같은 동의서 하나)
+      if (fee.visible() && !fee.submitted()) openReview(u.id, { saved: true }); else close();
     } catch (e) { btn.disabled = false; showError(e, "후기 저장"); }
   };
   $("#homeBody").hidden = true;
@@ -835,6 +849,7 @@ function renderHome() {
   $$("[data-mode]", box).forEach((b) => b.onclick = () => location.href = `interview.html?mode=${b.dataset.mode}`);
   $$("[data-stage]", box).forEach((b) => b.onclick = () => { toInterview(); switchTab("schedule"); sched.focusStage(Number(b.dataset.stage), b.dataset.with || ""); });
   $$("[data-rv]", box).forEach((b) => b.onclick = () => openReview(b.dataset.rv));
+  fee.bind(box);   // 원고료 동의서 [쓰기]·[확인]
   $$("[data-rvlater]", box).forEach((b) => b.onclick = () => { snooze(b.dataset.rvlater); renderHome(); });
   // '오늘' 카드 · 1차 발표일
   $$("[data-ann]", box).forEach((b) => b.onclick = () => setAnnounce(b.dataset.ann, b.dataset.r));
@@ -1061,6 +1076,7 @@ function homeWide({ today, up }) {
   return `
     ${todayCardHtml()}
     ${bandHtml()}
+    ${fee.bannerHtml()}
     <div class="h-row1">
       <section class="h-hero">
         <h2>오늘의 면접 연습,<br>여기서 시작해요!</h2>
@@ -1105,6 +1121,7 @@ function homeWide({ today, up }) {
       <section class="h-card fb">${fbCardHtml()}</section>
     </div>
 
+    ${fee.okRowHtml()}
     ${unis.length ? `<div class="univ2"><span class="lab">지원 대학</span>${unis.map((u) => {
       const past = (u.date && isoDay(u.date) < today) || announceFailed(u);
       return `<span class="uchip uni-row ${past ? "past" : ""}">${esc(`${u.univ || ""} ${u.dept || ""}`.trim())}${past && !u.firstAnnounce && !u.announceResult ? "" : faBtn(u)}${uniEnd(u, true)}</span>`;
@@ -1115,6 +1132,8 @@ function bindWide() { /* 컴퓨터 화면 전용 클릭은 없음 */ }
 // ================= 휴대폰 화면 (720px 이하) =================
 function homeNarrow({ today, up }) {
   const todos = [];
+  // (2026-12-02) 원고료 동의서 — 받는 기간 동안, 후기를 쓴 학생에게 한 줄 (후기가 여러 건이어도 한 번만). 내면 사라짐
+  const ft = fee.todo(); if (ft) todos.push(ft);
   // 0) 다녀온 대학 면접 후기 — 맨 위 알림 띠에 나온 것은 빼고 (두 번 보이지 않게)
   nudgeReviews().slice(1).forEach((u) => {
     const dt = new Date(String(u.date).replace(/-/g, "/"));
@@ -1173,6 +1192,7 @@ function homeNarrow({ today, up }) {
 
     <section class="p-card fb">${fbCardHtml()}</section>
 
+    ${fee.okRowHtml()}
     ${unis.length ? `<section class="p-card"><h3>지원 대학 <small>${unis.length}곳</small></h3>
       ${unis.map((u) => {
         const past = (u.date && isoDay(u.date) < today) || announceFailed(u);

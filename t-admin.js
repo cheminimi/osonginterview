@@ -1,7 +1,7 @@
 import {
   db, collection, doc, getDocs, setDoc, updateDoc, deleteDoc, writeBatch, query, where, serverTimestamp,
   $, $$, esc, toast, showError, copyText, issueAccount, loginDocId, randomPw, defaultEmail, createAuthUser,
-  deleteField, TRACKS, SPECIALS, isoDay, confirmBox, univName, aiCall
+  deleteField, TRACKS, SPECIALS, isoDay, confirmBox, univName, aiCall, secretId
 } from "./common.js";
 import { S, register, rerender, loadAll, openModal, closeModal, opt, studentByNo, myName, readForm } from "./t-core.js";
 import { renderRecordAdmin } from "./t-record.js";
@@ -13,6 +13,7 @@ import { loadScheduleConfig, DEFAULT_BLOCKS, DEFAULT_ROOMS, normalizeRoom, roomL
 import { load as loadReviews, yearOf, qaOf, qaText } from "./t-reviews.js";
 import { boothConfigOf } from "./booth-booking.js";
 import { renderGuidanceAdmin } from "./t-guidance.js";
+import { renderFeeAdmin } from "./t-fee.js";
 
 let root;
 export function init(el) {
@@ -29,6 +30,7 @@ export function init(el) {
       <button data-ad="booth">⑧ 면접 부스 PC</button>
       <button data-ad="rec">⑨ 학생부</button>
       <button data-ad="gd">⑩ 지도 일지</button>
+      ${S.ctx?.isAdmin ? '<button data-ad="fee">⑪ 원고료 동의서</button>' : ""}
     </div>
     <div data-adpanel="sync"></div>
     <div data-adpanel="staff" hidden></div>
@@ -39,13 +41,51 @@ export function init(el) {
     <div data-adpanel="rvx" hidden></div>
     <div data-adpanel="booth" hidden></div>
     <div data-adpanel="rec" hidden></div>
-    <div data-adpanel="gd" hidden></div>`;
+    <div data-adpanel="gd" hidden></div>
+    <div data-adpanel="fee" hidden></div>`;
   $$("[data-ad]", root).forEach((b) => b.onclick = () => {
     $$("[data-ad]", root).forEach((x) => x.classList.toggle("active", x === b));
     $$("[data-adpanel]", root).forEach((p) => p.hidden = p.dataset.adpanel !== b.dataset.ad);
-    ({ sync: renderSync, sched: renderSched, backup: renderBackup, push: renderPush, rvx: renderReviewExport, booth: renderBoothPcs, rec: () => renderRecordAdmin($("[data-adpanel=rec]", root)), gd: () => renderGuidanceAdmin($("[data-adpanel=gd]", root)) })[b.dataset.ad]?.();   // 설정 문서는 탭을 열 때만 읽기
+    ({ sync: renderSync, sched: renderSched, backup: renderBackup, push: renderPush, rvx: renderReviewExport, booth: renderBoothPcs, rec: () => renderRecordAdmin($("[data-adpanel=rec]", root)), gd: () => renderGuidanceAdmin($("[data-adpanel=gd]", root)), fee: () => renderFeeAdmin($("[data-adpanel=fee]", root)) })[b.dataset.ad]?.();   // 설정 문서는 탭을 열 때만 읽기
   });
   register("admin", render);
+}
+
+// ================= 초기 비밀번호 — 관리자만 읽는 secrets (2026-12-02, 보안 감사 F1) =================
+// staff·students 문서에 있던 initialPw 를 secrets/{s_학번|t_staffId} 로 옮기고 원래 칸을 지운다 (관리자 화면을 열 때 한 번).
+// 비밀번호를 바꾼('변경 완료') 계정·없어진 계정의 secrets 는 정리한다. 표시는 SEC(메모리)에서만 — 다른 곳에 저장하지 않음
+let SEC = null, secBusy = null, secAt = 0;
+const pwOf = (kind, key) => (SEC && SEC.get(secretId(kind, key))) || "";
+async function loadSecrets() {
+  if (!S.ctx?.isAdmin) return;
+  if (secBusy) return secBusy;
+  if (SEC && performance.now() - secAt < 2000) return;   // 연달아 그릴 때 거듭 읽지 않게
+  secBusy = (async () => {
+    try {
+      const snap = await getDocs(collection(db, "secrets"));
+      const map = new Map(snap.docs.map((d) => [d.id, d.data().initialPw || ""]));
+      // ① 예전 칸 옮기기
+      const old = [...S.staff.map((t) => ["staff", t.id, t]), ...[...S.students, ...(S.removedStudents || [])].map((s) => ["student", s.studentNo, s])].filter(([, , d]) => d.initialPw != null && d.initialPw !== "");
+      for (let i = 0; i < old.length; i += 200) {
+        const b = writeBatch(db);
+        old.slice(i, i + 200).forEach(([kind, key, d]) => {
+          const id = secretId(kind, key);
+          if (d.uid && d.mustChangePw && !map.has(id)) { b.set(doc(db, "secrets", id), { initialPw: String(d.initialPw), issuedAtMs: Date.now() }); map.set(id, String(d.initialPw)); }
+          b.update(doc(db, kind === "student" ? "students" : "staff", key), { initialPw: deleteField() });
+        });
+        await b.commit();
+        old.slice(i, i + 200).forEach(([, , d]) => { delete d.initialPw; });
+      }
+      // ② 쓸모없어진 것 정리: 비밀번호를 바꿨거나(변경 완료) 계정이 없어진 것
+      const live = new Set([...S.staff.filter((t) => t.uid && t.mustChangePw).map((t) => secretId("staff", t.id)), ...S.students.filter((s) => s.uid && s.mustChangePw).map((s) => secretId("student", s.studentNo))]);
+      const dead = [...map.keys()].filter((id) => !live.has(id));
+      for (let i = 0; i < dead.length; i += 400) { const b = writeBatch(db); dead.slice(i, i + 400).forEach((id) => { b.delete(doc(db, "secrets", id)); map.delete(id); }); await b.commit(); }
+      SEC = map; secAt = performance.now();
+      if (old.length) toast(`초기 비밀번호 ${old.length}개를 관리자만 볼 수 있는 곳으로 옮겼어요.`, "ok", 9000);
+    } catch (e) { console.warn("초기 비밀번호 불러오기", e?.code || e?.message); if (!SEC) SEC = new Map(); }
+    finally { secBusy = null; }
+  })();
+  return secBusy;
 }
 
 // ================= 공통: 계정 결과 표 =================
@@ -80,7 +120,7 @@ function renderStaff() {
       ${S.staff.length ? S.staff.map((t) => `<tr>
         <td><b>${esc(t.name)}</b></td><td>${esc(t.subject || "")}</td><td>${t.uid ? `<span class="pw">${esc(t.loginId)}</span>` : '<span class="muted">미발급</span>'}</td>
         <td><select data-role="${t.id}" style="width:auto">${opt([["teacher", "교사"], ["admin", "관리자"]], t.role || "teacher")}</select></td>
-        <td>${!t.uid ? "-" : t.mustChangePw ? `초기 <span class="pw">${esc(t.initialPw || "")}</span>` : '<span class="badge badge-green">변경 완료</span>'}</td>
+        <td>${!t.uid ? "-" : t.mustChangePw ? `초기 <span class="pw">${esc(pwOf("staff", t.id))}</span>` : '<span class="badge badge-green">변경 완료</span>'}</td>
         <td class="nowrap">${t.uid ? `<button class="btn-sm" data-reissue="${t.id}">비번 재발급</button>` : `<button class="btn-sm btn-primary" data-issue="${t.id}">발급</button>`}
           <button class="btn-sm btn-danger" data-del="${t.id}">삭제</button></td></tr>`).join("") : '<tr><td colspan="6" class="empty">아직 없습니다.</td></tr>'}
     </tbody></table></div>
@@ -113,6 +153,7 @@ function renderStaff() {
     try {
       const batch = writeBatch(db);
       batch.delete(doc(db, "staff", t.id));
+      batch.delete(doc(db, "secrets", secretId("staff", t.id)));
       if (t.uid) batch.delete(doc(db, "accounts", t.uid));
       batch.delete(doc(db, "logins", loginDocId("staff", t.loginId || t.id)));
       await batch.commit(); toast("삭제했습니다."); await loadAll();
@@ -194,7 +235,7 @@ function renderStudentAccounts() {
     </div>
     <div class="card table-wrap"><table><thead><tr><th>학번</th><th>이름</th><th>상태</th><th></th></tr></thead><tbody>
       ${S.students.filter((s) => !kw || `${s.name}${s.studentNo}`.includes(kw)).map((s) => `<tr><td>${esc(s.studentNo)}</td><td>${esc(s.name)}</td>
-        <td>${!s.uid ? '<span class="muted">미발급</span>' : s.mustChangePw ? `초기 비번 <span class="pw">${esc(s.initialPw || "")}</span>` : '<span class="badge badge-green">변경 완료</span>'}</td>
+        <td>${!s.uid ? '<span class="muted">미발급</span>' : s.mustChangePw ? `초기 비번 <span class="pw">${esc(pwOf("student", s.studentNo))}</span>` : '<span class="badge badge-green">변경 완료</span>'}</td>
         <td class="nowrap">${s.uid ? `<button class="btn-sm" data-reissue="${s.studentNo}">비번 재발급</button>` : `<button class="btn-sm" data-issue="${s.studentNo}">발급</button>`}
           <button class="btn-sm" data-edit="${s.studentNo}">수정</button> <button class="btn-sm btn-danger" data-sdel="${s.studentNo}">삭제</button></td></tr>`).join("")}
     </tbody></table>
@@ -206,7 +247,7 @@ function renderStudentAccounts() {
     <p class="muted">Firebase는 한 곳에서 짧은 시간에 계정을 너무 많이 만들면 잠시 막습니다. 중간에 멈추면 1시간 뒤 같은 버튼을 다시 누르면 남은 학생만 이어서 발급합니다.</p>`;
   $("#saKw", p).oninput = (e) => { p.dataset.kw = e.target.value; renderStudentAccounts(); $("#saKw", p).focus(); $("#saKw", p).setSelectionRange(99, 99); };
   $("#saShow", p).onclick = () => {
-    const rows = S.students.filter((s) => s.uid && s.mustChangePw && s.initialPw).map((s) => ({ loginId: s.studentNo, name: s.name, pw: s.initialPw }));
+    const rows = S.students.filter((s) => s.uid && s.mustChangePw && pwOf("student", s.studentNo)).map((s) => ({ loginId: s.studentNo, name: s.name, pw: pwOf("student", s.studentNo) }));
     if (!rows.length) return toast("표시할 초기 비밀번호가 없습니다 (모두 변경했거나 미발급).");
     const t = resultTable(rows, "student"); const body = openModal("학생 초기 비밀번호 (아직 안 바꾼 학생)", t.html, true); t.bind(body);
   };
@@ -353,6 +394,7 @@ async function removeStudent(s) {
         syncFieldsAt: Date.now()
       });
       if (s.uid) b.delete(doc(db, "accounts", s.uid));
+      b.delete(doc(db, "secrets", secretId("student", no)));
       b.delete(doc(db, "logins", loginDocId("student", s.loginId || no)));
       await b.commit();
       requestSync(["students"]);
@@ -877,6 +919,8 @@ async function renderBackup() {
 function render() {
   renderStaff();
   renderStudentAccounts();
+  // 초기 비밀번호는 관리자만 읽는 곳에서 — 불러온 뒤 ②·③ 을 한 번 더 그림 (발급·재발급 뒤 loadAll 로 다시 올 때마다 새로)
+  if (S.ctx?.isAdmin) { const before = SEC; loadSecrets().then(() => { if (root?.isConnected && SEC !== before) { renderStaff(); renderStudentAccounts(); } }); }
   const visible = (n) => !$(`[data-adpanel=${n}]`, root).hidden;
   if (visible("sync")) renderSync();
   if (visible("sched")) renderSched();

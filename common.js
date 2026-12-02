@@ -248,6 +248,9 @@ export async function createAuthUser(email, password) {
   return uid;
 }
 
+/** 초기 비밀번호 문서 id (secrets): 학생 s_학번 · 선생님 t_staffId */
+export const secretId = (kind, key) => (kind === "student" ? "s_" : "t_") + String(key);
+
 /**
  * 계정 발급/재발급 (관리자만).
  * kind: 'student' | 'staff', key: 학번 또는 staffId, loginId, role: 'student'|'teacher'|'admin'
@@ -260,12 +263,20 @@ export async function issueAccount({ kind, key, loginId, role, name, oldUid = nu
   const batch = writeBatch(db);
   batch.set(doc(db, "accounts", uid), { role, key, name: name || "", createdAt: serverTimestamp() });
   batch.set(doc(db, "logins", loginDocId(kind, loginId)), { email });
+  // (2026-12-02) 초기 비밀번호는 관리자만 읽는 secrets 에 (staff·students 문서에는 넣지 않고, 남아 있던 칸은 지움)
   batch.update(doc(db, kind === "student" ? "students" : "staff", key), {
-    uid, loginId, loginVersion: version, initialPw: pw, mustChangePw: true, issuedAt: serverTimestamp()
+    uid, loginId, loginVersion: version, initialPw: deleteField(), mustChangePw: true, issuedAt: serverTimestamp()
   });
+  batch.set(doc(db, "secrets", secretId(kind, key)), { initialPw: pw, issuedAtMs: Date.now() });
   if (oldUid && oldUid !== uid) batch.delete(doc(db, "accounts", oldUid));
   await batch.commit();
   return { uid, pw, email };
+}
+
+/** 방금 본인 확인: 로그인 비밀번호로 재인증하고 토큰을 새로 받는다 (규칙이 auth_time 10분을 보는 곳 — 원고료 동의서 제출·내려받기) */
+export async function reauth(user, password) {
+  await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, password));
+  await user.getIdToken(true);
 }
 
 // ---- 비밀번호 변경

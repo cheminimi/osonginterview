@@ -13,7 +13,6 @@ import { S, myName, myRoles, studentByNo, closeModal } from "./t-core.js";
 import { openMeetingForm, loadMeetingNotes, againList, renderPast } from "./t-meetings.js";
 
 const PDFJS = "lib/pdfjs-3.11.174/";
-const IDLE_MS = 5 * 60 * 1000;
 const SEC_TITLE = { attend: "출결 상황", creative: "창의적 체험활동", subject: "교과학습발달상황 · 세부능력 및 특기사항", volunteer: "봉사활동실적 (학교 계획)", behavior: "행동특성 및 종합의견", grades: "성적" };
 // 세특 과목 줄 '이름: 내용' ((n학기) 붙을 수 있음) · 과목 이름 견줄 때는 띄어쓰기·(n학기) 뺌
 const SUBJ_LINE = /^((?:\(\d학기\))?\s*[가-힣A-Za-z0-9ⅠⅡⅢⅣ·ㆍ\s()]{1,24}?)\s*[:：]\s*(.*)$/;
@@ -1116,7 +1115,7 @@ export function closeRecordViewer() {
   if (!V) return;
   flushDelMark();
   try { V.fb?.flush(); V.fb?.destroy(); } catch (e) { console.warn(e); }   // ② 피드백 임시 저장을 바로 남김
-  clearTimeout(V.idle); clearInterval(V.tick);
+  clearInterval(V.tick);
   V.off.forEach((f) => f());
   document.getElementById("recView")?.remove();
   const done = V.onClose; V = null;
@@ -1153,7 +1152,7 @@ export async function openRecordViewer(no, { stage = 0, preset = null, mode = "i
     mode, prep, onClose, newIds: [], editQ: null, consent: !!aimeta?.consentAt,
     fb: null, fbEl: null, fbDone: null, savedMid: "",   // ② 피드백 (대면 기록 칸을 창 안에) — 2026-11-13
     rmLog: [], rmInfo: { on: false, sec: 0, t0: 0 },      // 원격 면접에서 받아쓴 대화(확정된 글만) — 열려 있는 동안만, ② 피드백 임시 저장·저장에 같이 (2026-12-02)
-    flt: "mine", otherHl: true, idle: null, tick: null, t0: 0, run: false, used: 0, off: [], sel: null,
+    flt: "mine", otherHl: true, tick: null, t0: 0, run: false, used: 0, off: [], sel: null,
     // 보기 상태: 접기(구역·학년·목차)는 열려 있는 동안만, 글자 크기·문장 나누기만 브라우저에 기억
     openS: {}, openY: {}, tocOpen: {}, fs: viewPref("rvFs", 16), sent: viewPref("rvSent", 0) === 1, find: "", wide: false, bulkAt: 0 };
   log(no, prep ? "open:prep" : "open");
@@ -1200,23 +1199,19 @@ export async function openRecordViewer(no, { stage = 0, preset = null, mode = "i
     <div class="rv-pop" id="rvPop" hidden><button type="button" id="rvHl">하이라이트</button><button type="button" id="rvQ">질문 만들기</button></div>
     <div class="rv-pop" id="rvMkPop" hidden><button type="button" id="rvMkQ">질문 보기</button><button type="button" id="rvMkDel">하이라이트 지우기</button></div>
     <div class="rv-undo" id="rvUndo" hidden><span>지웠어요</span><button type="button" id="rvUndoBtn">되돌리기</button></div>
-    <div class="rv-cover" id="rvCover" hidden><div><h3>화면을 가렸어요</h3><p>다른 창으로 가면 학생부를 가려요. 5분 동안 조작이 없으면 닫혀요.</p><button type="button" class="btn-primary" id="rvUnCover">다시 보기</button>
+    <div class="rv-cover" id="rvCover" hidden><div><h3>화면을 가렸어요</h3><p>다른 창으로 가면 학생부를 가려요.</p><button type="button" class="btn-primary" id="rvUnCover">다시 보기</button>
       <p class="rv-cover-off"><button type="button" class="btn-sm" id="rvCoverOff">이 기기에서 그만 가리기</button><br><span>목차 아래 '다른 창으로 가면 가리기'로 다시 켤 수 있어요</span></p></div></div>`;
   document.body.append(ov);
   document.body.classList.add("rv-open");
-  // 보호: 복사·잘라내기·오른쪽 클릭·끌어 놓기 막기, 인쇄 때 숨김, 다른 창 가림, 5분 무조작 닫힘
+  // 보호: 복사·잘라내기·오른쪽 클릭·끌어 놓기 막기, 인쇄 때 숨김, 다른 창 가림 (5분 무조작 닫힘은 2026-12-03 없앰 — 사용자 결정)
   ["copy", "cut", "contextmenu", "dragstart"].forEach((t) => ov.addEventListener(t, (e) => { if (!e.target.closest("input, textarea")) e.preventDefault(); }));
   const on = (tgt, t, f, o) => { tgt.addEventListener(t, f, o); V.off.push(() => tgt.removeEventListener(t, f, o)); };
-  // (2026-11-21) 가리기는 선생님이 기기마다 끌 수 있음 (rvCover: 1 켬·기본, 0 끔). 5분 무조작 닫힘은 그대로
+  // (2026-11-21) 가리기는 선생님이 기기마다 끌 수 있음 (rvCover: 1 켬·기본, 0 끔)
   const cover = () => { if (V && !V.remote && viewPref("rvCover", 1) !== 0) $("#rvCover", ov).hidden = false; };   // 원격 면접 중에는 가리지 않음
   on(document, "visibilitychange", () => { if (document.hidden) cover(); });
   on(window, "blur", cover);
   on(window, "beforeprint", () => ov.classList.add("rv-print"));
   on(window, "afterprint", () => ov.classList.remove("rv-print"));
-  const idleMs = window.__recIdleMs || IDLE_MS;   // (시험용으로만 짧게 바꿈)
-  const bump = () => { if (!V) return; clearTimeout(V.idle); V.idle = setTimeout(() => { if (V?.remote) return bump(); closeRecordViewer(); toast("5분 동안 조작이 없어 학생부를 닫았어요."); }, idleMs); };   // 원격 면접 중에는 저절로 닫지 않음
-  ["mousemove", "keydown", "scroll", "pointerdown", "wheel", "touchstart"].forEach((t) => on(document, t, bump, { capture: true, passive: true }));
-  bump();
   V.off.push(() => document.body.classList.remove("rv-open"));
   $("#rvUnCover", ov).onclick = () => { $("#rvCover", ov).hidden = true; };
   $("#rvCoverOff", ov).onclick = () => { savePref("rvCover", 0); $("#rvCoverOn", ov).checked = false; $("#rvCover", ov).hidden = true; toast("이 기기에서는 다른 창으로 가도 가리지 않아요."); };

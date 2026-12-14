@@ -341,8 +341,11 @@ export function firstInterviewOf(st) {
   if (ds.length) return ds[0];
   return (st.universities || []).some((u) => u.date) ? "" : String(st.firstInterview || "").slice(0, 10);
 }
+// 지도 일지에서 빼는 학번: 테스트 학생 (2026-12-14 사용자) — 배정·원본 배정량·면접일 없는 학생 안내·선생님 목록 모두에서 뺀다
+export const GD_SKIP = ["3000"];
+export const gdSkip = (s) => GD_SKIP.includes(String(s?.studentNo ?? s?.id ?? ""));
 export function engineStudents(students, cfg) {
-  return students.map((s, i) => {
+  return students.filter((s) => !gdSkip(s)).map((s, i) => {
     const a = s.assign || {};
     return { id: String(s.studentNo), name: s.name || "", interview: /^\d{4}-\d{2}-\d{2}$/.test(firstInterviewOf(s)) ? firstInterviewOf(s) : "",
       priority: s.priority || "", special: s.special || "", early: cfg.early?.[s.studentNo] || "",
@@ -372,7 +375,7 @@ export async function renderGuidanceAdmin(el) {
 // 배정표에 나오는 선생님 이름 (13명) + 계정 연결
 function teacherList() {
   const names = new Set();
-  S.students.forEach((s) => { const a = s.assign || {}; [a.s1, a.s2, a.s3a, a.s3b].forEach((n) => okName(n) && names.add(n)); });
+  S.students.filter((s) => !gdSkip(s)).forEach((s) => { const a = s.assign || {}; [a.s1, a.s2, a.s3a, a.s3b].forEach((n) => okName(n) && names.add(n)); });
   return [...names].sort((a, b) => a.localeCompare(b, "ko")).map((name) => ({ name, staff: S.staff.find((t) => t.name === name) || null }));
 }
 function signOfName(name) { const st = S.staff.find((t) => t.name === name); return (st && A.signs?.[st.id]?.sign) || ""; }

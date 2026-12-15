@@ -737,6 +737,15 @@ async function renderReviewExport() {
       <div class="toolbar" style="margin-bottom:12px">
         <select id="rxYear" style="width:auto">${opt(years.map((y) => [String(y), `${y}학년도`]), String(years[0] || ""), "전체 학년도")}</select>
         <select id="rxUniv" style="width:auto">${opt(univs, "", `전체 대학 (${univs.length}곳)`)}</select>
+        <details id="rxStu" style="position:relative">
+          <summary class="btn btn-sm" id="rxStuSum" style="list-style:none;cursor:pointer">학생 고르기</summary>
+          <div id="rxStuBox" style="position:absolute;z-index:30;top:calc(100% + 6px);left:0;width:min(300px,86vw);background:var(--card,#fff);border:1px solid var(--line,#d8dde6);border-radius:10px;padding:10px;box-shadow:0 8px 24px rgba(0,0,0,.14)">
+            <input type="search" id="rxStuQ" placeholder="이름·학번으로 찾기" style="width:100%;box-sizing:border-box;margin-bottom:8px">
+            <div style="display:flex;gap:6px;justify-content:center;margin-bottom:8px"><button type="button" class="btn-sm" id="rxStuAll">보이는 학생 모두</button><button type="button" class="btn-sm" id="rxStuNone">모두 풀기</button></div>
+            <div id="rxStuList" style="max-height:260px;overflow-y:auto;display:grid;gap:4px"></div>
+            <p class="muted" style="margin:8px 0 0;font-size:.82rem">고르지 않으면 모든 학생의 후기를 받아요.</p>
+          </div>
+        </details>
         <label class="rx-chk"><input type="checkbox" id="rxName"> 이름·학번 넣기</label>
         <label class="rx-chk"><input type="checkbox" id="rxOld"> 예전 양식 후기도 넣기</label>
         <div class="spacer"></div>
@@ -744,11 +753,27 @@ async function renderReviewExport() {
         <button class="btn-primary btn-sm" id="rxGo"></button>
       </div>
       <div class="table-wrap" style="max-height:55vh;overflow-y:auto"><table class="rows-sm"><thead id="rxHead"></thead><tbody id="rxBody"></tbody></table></div>
-      <p class="muted" style="margin:10px 0 0">파일은 이 컴퓨터에만 저장됩니다. 엑셀로 열어 교육청 양식에 붙여 넣어 쓰세요. 이름·학번은 체크할 때만 들어갑니다.</p>
+      <p class="muted" style="margin:10px 0 0">파일은 이 컴퓨터에만 저장됩니다. 엑셀로 열어 교육청 양식에 붙여 넣어 쓰세요. 이름·학번은 체크할 때만 들어갑니다. [학생 고르기]로 몇 명의 후기만 받을 수도 있어요.</p>
     </div>`;
-  const pick = () => {
+  // 학생 고르기: 고른 학번만 (하나도 안 고르면 전체). 목록은 지금 학년도·대학·양식 조건에 후기가 있는 학생 + 이미 고른 학생
+  const sel = new Set();
+  const base = () => {
     const y = $("#rxYear", p).value, u = $("#rxUniv", p).value, old = $("#rxOld", p).checked;
-    return all.filter((r) => (!y || String(yearOf(r)) === y) && (!u || univName(r.univ) === u) && (isNewForm(r) || (old && r.questions)))
+    return all.filter((r) => (!y || String(yearOf(r)) === y) && (!u || univName(r.univ) === u) && (isNewForm(r) || (old && r.questions)));
+  };
+  const drawStu = () => {
+    const m = new Map();
+    all.forEach((r) => { const no = String(r.studentNo || ""); if (no && sel.has(no) && !m.has(no)) m.set(no, { no, name: r.name || "", n: 0 }); });
+    base().forEach((r) => { const no = String(r.studentNo || ""); if (!no) return; const x = m.get(no) || { no, name: r.name || "", n: 0 }; x.n++; if (!x.name) x.name = r.name || ""; m.set(no, x); });
+    const q = $("#rxStuQ", p).value.trim();
+    const list = [...m.values()].filter((x) => !q || x.no.includes(q) || x.name.includes(q)).sort((a, b) => a.no.localeCompare(b.no));
+    $("#rxStuList", p).innerHTML = list.length ? list.map((x) => `<label class="rx-chk"><input type="checkbox" value="${esc(x.no)}"${sel.has(x.no) ? " checked" : ""}> ${esc(x.no)} ${esc(x.name)} <span class="muted">· ${x.n}건</span></label>`).join("")
+      : '<span class="muted">조건에 맞는 학생이 없습니다.</span>';
+    $$("#rxStuList input", p).forEach((c) => c.onchange = () => { c.checked ? sel.add(c.value) : sel.delete(c.value); draw(); });
+    $("#rxStuSum", p).textContent = sel.size ? `학생 ${sel.size}명 고름` : "학생 고르기 (전체)";
+  };
+  const pick = () => {
+    return base().filter((r) => !sel.size || sel.has(String(r.studentNo || "")))
       .sort((a, b) => univName(a.univ).localeCompare(univName(b.univ), "ko") || String(a.date || "").localeCompare(String(b.date || "")));
   };
   const rowOf = (r, withName) => [...(withName ? [r.studentNo || "", r.name || ""] : []), yearOf(r) || "", r.univ || "", r.dept || "", r.admission || "", r.format || "",
@@ -762,8 +787,15 @@ async function renderReviewExport() {
       : `<tr><td colspan="${head.length}" class="empty">조건에 맞는 후기가 없습니다.</td></tr>`;
     const b = $("#rxGo", p);
     b.textContent = `엑셀 파일(CSV) 받기 · ${list.length}건`; b.disabled = !list.length;
+    drawStu();
   };
   ["#rxYear", "#rxUniv", "#rxName", "#rxOld"].forEach((s) => $(s, p).onchange = draw);
+  $("#rxStuQ", p).oninput = drawStu;
+  $("#rxStuAll", p).onclick = () => { $$("#rxStuList input", p).forEach((c) => sel.add(c.value)); draw(); };
+  $("#rxStuNone", p).onclick = () => { sel.clear(); draw(); };
+  // 고르는 칸 밖을 누르면 닫는다 (패널을 다시 그리면 옛 칸은 문서에서 빠지므로 그때 듣기를 뗀다)
+  const shut = (e) => { const d = $("#rxStu", p); if (!d || !d.isConnected) return document.removeEventListener("click", shut); if (d.open && !d.contains(e.target)) d.open = false; };
+  document.addEventListener("click", shut);
   $("#rxReload", p).onclick = async () => { await loadReviews(true); renderReviewExport(); };
   $("#rxGo", p).onclick = () => {
     const list = pick(), withName = $("#rxName", p).checked;
@@ -773,7 +805,7 @@ async function renderReviewExport() {
     const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = `대학면접후기_${$("#rxYear", p).value || "전체"}학년도_${$("#rxUniv", p).value || "전체대학"}.csv`;
+    a.download = `대학면접후기_${$("#rxYear", p).value || "전체"}학년도_${$("#rxUniv", p).value || "전체대학"}${sel.size ? `_학생${sel.size}명` : ""}.csv`;
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     toast(`${list.length}건을 파일로 받았어요.`);

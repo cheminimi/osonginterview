@@ -723,7 +723,7 @@ async function renderPush() {
 // ================= ⑦ 면접 후기 내보내기 (관리자만) =================
 // 학생이 쓴 대학 면접 후기를 엑셀에서 열리는 CSV 로 받는다. 파일은 이 컴퓨터에만 저장된다.
 // 후기 1건 = 1줄. 이름·학번은 기본으로 뺀다. 예전 양식(받은 질문 글만 있는 것)은 고를 때만 넣는다.
-const RVX_HEAD = ["학년도", "대학", "학과", "전형", "면접 유형", "면접일", "면접 절차 및 진행 방식", "받은 질문과 실제 답변", "기타 유의사항"];
+const RVX_HEAD = ["학년도", "대학", "학과", "전형", "면접 유형", "면접일", "면접 절차 및 진행 방식", "받은 질문과 실제 답변", "기타 유의사항", "후배들을 위한 조언"];   // 후배들을 위한 조언 = 학생이 쓴 '준비하면서 도움된 것'(helped)
 const isNewForm = (r) => !!(r.procedure || r.notes || qaOf(r).length);
 async function renderReviewExport() {
   const p = $("[data-adpanel=rvx]", root);
@@ -777,7 +777,7 @@ async function renderReviewExport() {
       .sort((a, b) => univName(a.univ).localeCompare(univName(b.univ), "ko") || String(a.date || "").localeCompare(String(b.date || "")));
   };
   const rowOf = (r, withName) => [...(withName ? [r.studentNo || "", r.name || ""] : []), yearOf(r) || "", r.univ || "", r.dept || "", r.admission || "", r.format || "",
-    r.date || "", r.procedure || "", qaText(r), r.notes || ""].map(String);
+    r.date || "", r.procedure || "", qaText(r), r.notes || "", r.helped || ""].map(String);
   const draw = () => {
     const list = pick(), withName = $("#rxName", p).checked;
     const head = [...(withName ? ["학번", "이름"] : []), ...RVX_HEAD];

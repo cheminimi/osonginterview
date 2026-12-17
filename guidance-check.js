@@ -23,7 +23,7 @@ export const CHECK_LABELS = {
   teacherOverlap: "교사 시간 중복", studentOverlap: "학생 시간 중복", unavailable: "교사 불가시간 위반",
   pairMismatch: "3차 두 교사 시간 불일치", badDuration: "잘못된 지도시간", dayTypeMismatch: "평일/주말 불일치",
   sourceMismatch: "원본 담당교사 불일치", excludedDay: "운영 제외일 배정", orderViolation: "1·2·3차 순서 어긋남",
-  outOfRange: "지도기간·면접일 밖"
+  outOfRange: "지도기간·면접일 밖", crossOverlap: "제시문·MMI·논술 일지와 시간 겹침"
 };
 
 /**
@@ -55,6 +55,7 @@ export function checkRows(rows, ctx) {
       const allDay = us == null || ue == null || ue <= us;
       if (allDay || (s < ue && e > us)) { bad("unavailable", `${who(r)} ↔ 불가 ${u.from}${u.to && u.to !== u.from ? "~" + u.to : ""} ${allDay ? "종일" : u.start + "-" + u.end}`); break; }
     }
+    for (const b of ctx.busy || []) if (b.date === r.date && mins(b.start) < e && mins(b.end) > s && (b.teacher === r.teacher || (b.students || []).includes(String(r.studentNo)))) bad("crossOverlap", `${who(r)} ↔ ${b.key || ""} ${b.start}-${b.end} ${b.teacher}`);
     const st = stBy[String(r.studentNo)];
     const want = !st ? null : r.round === "1차" ? st.t1 : r.round === "2차" ? st.t2 : r.role === "1위원" ? st.t3a : r.role === "2위원" ? st.t3b : null;
     if (!st || want !== r.teacher) bad("sourceMismatch", `${who(r)} (원본: ${want || "없음"})`);

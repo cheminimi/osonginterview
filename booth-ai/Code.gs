@@ -398,7 +398,7 @@ function selfTest() {
 // - 기출(충북교육청 면접후기 사례집)은 저장소·앱 DB 에 복사하지 않고 실행 때 읽는다. 선배 [답변]은 쓰지 않는다
 // - 부스 액션(hello·followup·report)은 그대로 — 사용량(usage_)만 같이 쌓는다
 // =====================================================================================================
-var STAFF_ACTIONS = ['aiq', 'usage', 'usage-set', 'gjournal', 'card', 'aistatus'];
+var STAFF_ACTIONS = ['aiq', 'usage', 'usage-set', 'gjournal', 'card', 'aistatus', 'gjpm'];
 var AIQ_MODEL = 'claude-opus-5-5';
 var AIQ_MAX_TOKENS = 16000;
 var AIQ_LIMIT_MS = 6 * 60 * 1000;           // Apps Script 한 번 실행 한도
@@ -464,6 +464,7 @@ function staffAction_(action, b, t0) {
   if (!isAdminTok_(who.idToken)) { log_(action, t0, null, false, 'not_admin'); return { ok: false, error: 'not_admin' }; }
   if (action === 'usage') return usageReport_();
   if (action === 'gjournal') return gjournal_(b, who, t0);
+  if (action === 'gjpm') return gjpm_(b, who, t0);
   if (action === 'aistatus') return aiStatus_(b);
   return usageSet_(b);
 }
@@ -977,6 +978,7 @@ function aiqSelfTest() {
 // =====================================================================================================
 // 지도 일지 '면접 내용 및 피드백' 초안 (2026-11-12, 웹앱 관리자 화면 · 관리자만)
 // - 요청 { students:[{ no, rounds:['1차','2차','3차'], track, special }] } (한 번에 5명까지) → { ok, results:{ 학번:{ '1차':글, … } | { error } } }
+// - (2026-12-17, v 2) 생기부 기반 면접 내용만: 제시문·MMI 로만 보는 대학과 omit(웹앱이 뺀 대학)은 보내지 않는다. 제시문·MMI·논술은 gjpm 이 따로 씀
 // - 관리자 토큰으로 records/{학번}(가림본 학생부)·interviews(지원 대학, 1차 불합격 빼기)를 읽어 Claude 에 보낸다. 학생 이름·학번은 보내지 않는다
 // - 쓰기는 하지 않는다 (웹앱이 guidanceNotes/{학번} 에 저장). 사용량은 기능 'gjournal' 로 쌓인다
 // =====================================================================================================
@@ -991,7 +993,7 @@ var GJ_SYSTEM = [
   '- 2차(교과 교사, 30분 = 면접 15분 + 피드백 15분): 지원 학과와 이어지는 교과·탐구 활동 중심 모의면접. 실제로 물은 질문 2~3개를 따옴표로 적고, 답변 구조·근거·개념 이해에 대한 피드백.',
   '- 3차(면접관 2인, 30분, 실전 모의면접): 지원 대학 면접 형식에 맞춘 실전 질문 2~3개(꼬리질문 포함)를 따옴표로 적고, 태도·시간 배분·꼬리질문 대응·마무리 발언에 대한 피드백.',
   '- 차수끼리 같은 질문·같은 내용을 되풀이하지 않는다. 1차 → 2차 → 3차로 갈수록 깊어지게 쓴다.',
-  '- 면접 유형이 제시문·MMI 이면 2·3차는 그 형식 연습(제시문 읽고 논점 정리, 상황 판단 답변 구성)으로 쓴다. 기본 인성이면 인성·공동체 질문 중심으로 쓴다.',
+  '- 이 보고서는 학생부 기반 면접 지도만 적는다. 제시문·MMI(다중미니면접)·논술 지도는 다른 보고서에 쓰므로 낱말도 내용도 쓰지 않는다. 기본 인성이면 인성·공동체 질문 중심으로 쓴다.',
   '쓰는 법',
   '- 학교 문서 말투의 개조식: "~함", "~하도록 지도함", "~을 점검함". 학생에게 말하는 말투(~해요)는 쓰지 않는다.',
   '- 학생부(<record>)와 지원 정보에 있는 것만 근거로 쓴다. 학생부에 없는 활동·수치·수상·실험 조건을 지어내지 않는다.',
@@ -1014,7 +1016,9 @@ function gjournal_(b, who, t0) {
       var rec = fsGet_(tok, 'records/' + no);
       if (rec.code === 401 || rec.code === 403) { results[no] = { error: 'no_access' }; return; }
       var rows = rec.code === 200 && rec.data ? recRows_(rec.data) : [];
-      var unis = loadInterviews_(tok, no).filter(function (u) { return u.announceResult !== 'fail'; });
+      var omit = (Array.isArray(s.omit) ? s.omit : []).map(String);
+      var unis = loadInterviews_(tok, no).filter(function (u) { return u.announceResult !== 'fail' && omit.indexOf(String(u.univ || '')) < 0 && (!u.format || gjFmt_(u.format)); });
+      unis.forEach(function (u) { u.format = gjFmt_(u.format); });
       reqs.push(gjReq_(rows, unis, rounds, s));
       keys.push({ no: no, rounds: rounds });
     } catch (e) { results[no] = { error: 'firestore' }; }
@@ -1028,8 +1032,10 @@ function gjournal_(b, who, t0) {
     results[k.no] = o;
   });
   log_('gjournal', t0, null, true, '');
-  return { ok: true, results: results };
+  return { ok: true, v: 2, results: results };
 }
+// '학생부 기반+제시문' → '학생부 기반' · '제시문' → ''
+function gjFmt_(f) { return String(f || '').split('+').filter(function (x) { return x && !/제시문|MMI/.test(x); }).join('+'); }
 function gjReq_(rows, unis, rounds, s) {
   var props = {}, req = [];
   rounds.forEach(function (rd) { props[GJ_ROUNDS[rd]] = { type: 'string' }; req.push(GJ_ROUNDS[rd]); });
@@ -1050,6 +1056,55 @@ function gjReq_(rows, unis, rounds, s) {
     messages: [{ role: 'user', content: content }],
     output_config: { effort: GJ_EFFORT, format: { type: 'json_schema', schema: { type: 'object', properties: props, required: req, additionalProperties: false } } } };
   return claudeReq_(body);
+}
+
+// ---------------- 제시문·MMI·논술 지도 결과 보고서 '지도 내용 및 피드백' 초안 (2026-12-17, 관리자만) ----------------
+// 요청 { items:[{ id, kind:'제시문'|'MMI'|'논술', series:'인문계열 논술', type:'약술형 …', univ:'○○대 ○○과', rounds, rooms, slots:[{ id, seq, room }] }] } (한 번에 5개 · 자리 4개까지)
+// → { ok, results:{ id:{ 자리:글 } | { error } } }. 학생 이름·학번·학생부는 받지도 보내지도 않는다. 쓰기 없음
+var GJPM_KIND = { '제시문': 1, 'MMI': 1, '논술': 1 };
+var GJPM_SYSTEM = [
+  '너는 고등학교 교사가 학교에 내는 "대입 제시문·MMI·논술 지도 결과 보고서"의 [지도 내용 및 피드백] 칸 초안을 쓴다.',
+  '구분별 성격',
+  '- 제시문: 학생 1명, 교사 2~3명, 60분. 제시문 독해와 논점 정리, 문항별 답변 구성, 말하기 연습과 추가 질문, 피드백.',
+  '- MMI: 학생 1명이 방(교사 1명, 30분)을 차례로 도는 다중미니면접. 방마다 주제가 달라야 한다 (상황 판단, 의료 윤리, 공감·의사소통, 사회 쟁점, 협력·갈등 해결, 자료 해석 등에서 고른다).',
+  '- 논술: 교사 1명과 학생 3~4명 팀, 60분. 문항 분석, 개요 짜기, 답안 쓰기, 첨삭. 인문계열은 요약·비교·비판·자료 해석(유형에 수학이 있으면 수리 문항도), 자연계열은 수학 풀이 과정 서술·증명·개념 적용.',
+  '- 회차가 올라갈수록 유형 파악 → 답안(답변) 구성 → 실전 연습으로 깊어지게 쓰고, 회차·방끼리 같은 주제를 되풀이하지 않는다.',
+  '쓰는 법',
+  '- 학교 문서 말투의 개조식: "~함", "~하도록 지도함", "~을 점검함". 학생에게 말하는 말투(~해요)는 쓰지 않는다.',
+  '- 특정 대학의 실제 기출 문항이라고 하지 않는다. 다룬 주제와 문항 유형으로 쓴다.',
+  '- 학생의 실제 답변·점수·합격 가능성은 지어내지 않는다. 무엇을 다루고 어떻게 지도했는지와 앞으로의 보완 방향으로 쓴다. 논술은 팀 전체를 대상으로 쓴다.',
+  '- 학생 이름은 쓰지 않는다. 학생부 내용은 쓰지 않는다.',
+  '- 길이: 자리마다 공백 포함 350~480자. 4~5개 항목으로 나누어 줄바꿈(\\n)으로 구분하고, 각 항목은 "· " 로 시작한다.'
+].join('\n');
+function gjpm_(b, who, t0) {
+  var results = {}, reqs = [], keys = [];
+  (Array.isArray(b.items) ? b.items.slice(0, GJ_MAX_STUDENTS) : []).forEach(function (x) {
+    var id = String(x && x.id || ''), sl = (Array.isArray(x.slots) ? x.slots : []).filter(function (s) { return s && /^[0-9]{1,2}(-[0-9]{1,2})?$/.test(String(s.id)); }).slice(0, 4);
+    if (!id || !GJPM_KIND[x.kind] || !sl.length) { results[id || '?'] = { error: 'bad_request' }; return; }
+    var props = {}, req = [];
+    sl.forEach(function (s, i) { props['s' + i] = { type: 'string' }; req.push('s' + i); });
+    var task = ['[구분] ' + (x.kind === '논술' ? clip_(x.series || '논술', 20) : x.kind), x.kind === '논술' ? '[논술 유형] ' + (clip_(x.type || '', 80) || '정보 없음') : '[지원 대학] ' + (clip_(x.univ || '', 200) || '정보 없음'),
+      '[전체] ' + (Number(x.rounds) || 1) + '회' + (Number(x.rooms) ? ' · 회마다 방 ' + Number(x.rooms) + '개' : ''),
+      '[쓸 자리] ' + sl.map(function (s, i) { return 's' + i + ' = ' + (Number(s.seq) || 1) + '회차' + (Number(s.room) ? ' ' + Number(s.room) + '번 방' : ''); }).join(', ')].join('\n');
+    reqs.push(claudeReq_({ model: GJ_MODEL, max_tokens: 8000, fallbacks: 'default', system: [{ type: 'text', text: GJPM_SYSTEM }], messages: [{ role: 'user', content: [{ type: 'text', text: task }] }],
+      output_config: { effort: GJ_EFFORT, format: { type: 'json_schema', schema: { type: 'object', properties: props, required: req, additionalProperties: false } } } }));
+    keys.push({ id: id, sl: sl });
+  });
+  if (!reqs.length && !Object.keys(results).length) return { ok: false, error: 'bad_request' };
+  (reqs.length ? claudeAll_(reqs, 'gjournal') : []).forEach(function (r, i) {
+    var k = keys[i], o = {};
+    if (!r.ok) { results[k.id] = { error: r.error }; return; }
+    k.sl.forEach(function (s, j) { o[String(s.id)] = clip_(String(r.data['s' + j] || '').trim(), 900); });
+    results[k.id] = o;
+  });
+  log_('gjpm', t0, null, true, '');
+  return { ok: true, results: results };
+}
+// 편집기에서 직접 실행: 논술 한 자리를 실제로 써 봄 (학생 자료 없음)
+function gjpmSelfTest() {
+  var t = Date.now(), r = gjpm_({ items: [{ id: 'a', kind: '논술', series: '자연계열 논술', type: '약술형(수Ⅰ·수Ⅱ)', rounds: 3, slots: [{ id: '1', seq: 1 }] }] }, {}, t).results.a;
+  console.log('제시문·MMI·논술 초안: ' + (Date.now() - t) + 'ms · ' + (r.error ? '실패 ' + r.error : r['1'].length + '자'));
+  if (!r.error) console.log(r['1']);
 }
 
 // 편집기에서 직접 실행: 지어낸 학생부로 한 번 불러 걸린 시간·글자 수·비용만 로그에 (Firestore 안 씀, 학생 자료 없음)

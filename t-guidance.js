@@ -3,15 +3,17 @@
 //  선생님: 불가시간(초과근무와 겹치는 시간 등) 입력 → [입력 완료] → 공개되면 내 지도 일정·지도 일지(hwpx) 내려받기
 //  관리자: 제출 현황 → 설정 → [시간 배정](담당교사 그대로, 허용 시간대 안 무작위) → 검사 → [AI 내용 작성] → [공개]
 //  (2026-12-02) 선생님 서명: 한 번 그려 두면 지도 일지 모든 장의 '지도교사 이름 (인)' 칸에 들어감 — guidanceSign/{staffId} (본인·관리자만 읽음). 서명을 넣어야 본인 내려받기
+//  (2026-12-17) 일지는 둘로 나뉜다: ① 생기부 기반 면접(이 파일) ② 제시문·MMI·논술(t-guidance-pm.js). 불가시간·서명은 같이 쓰고 시간은 서로 피한다. ①에는 제시문·MMI 대학과 글을 넣지 않는다
 // 데이터: config/guidance · guidanceUnavail/{staffId}(날짜별 불가 30분 칸) · guidanceSubmit/{staffId} · guidanceRuns/{id} · guidanceNotes/{학번} · guidancePlan/{staffId}
 import {
   db, collection, doc, getDoc, getDocs, setDoc, deleteDoc, writeBatch,
-  $, $$, esc, toast, showError, confirmBox, aiCall, univName, announceFailed
+  $, $$, esc, toast, showError, confirmBox, aiCall, univName, sameUniv, announceFailed
 } from "./common.js";
 import { S, register, switchTab, myName, openModal, closeModal } from "./t-core.js";
 import { run as runEngine, rowOrder } from "./guidance-engine.js";
 import { checkRows, targets, actuals, weekly, pagesOf, CHECK_LABELS, dayLabel } from "./guidance-check.js";
 import { loadTemplate, buildHwpx, zipStore, ROUND_HEAD } from "./guidance-hwpx.js";
+import { loadPmAdmin, pmHtml, bindPm, pmGroups, pmBusy, pmPlanHtml, downloadPm } from "./t-guidance-pm.js";
 import { mountCal, cleanDays, countOf, rangesOf, toUnavailRows, dayLab, end30 } from "./guidance-cal.js";
 
 export const DEFAULT_CFG = {
@@ -22,7 +24,7 @@ export const DEFAULT_CFG = {
 const ROUNDS = ["1차", "2차", "3차"];
 const okName = (x) => !!x && x !== "미정" && x !== "-";
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
-const fmtMs = (ms) => { if (!ms) return "-"; const d = new Date(ms); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
+export const fmtMs = (ms) => { if (!ms) return "-"; const d = new Date(ms); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
 
 export async function loadCfg() {
   const s = await getDoc(doc(db, "config", "guidance"));
@@ -95,7 +97,14 @@ export function menuDesc() {
     : MENU_DESC0;
 }
 const seenKey = (runId) => `gdSeen:${runId}`;
-function seenPublished() { try { return !!G.cfg?.publishedRunId && localStorage.getItem(seenKey(G.cfg.publishedRunId)) === "1"; } catch (_) { return false; } }
+// 나에게 해당하는 공개 결과: ① 생기부(제시문·논술 명단에만 있는 선생님 pmOnly 는 빼고) ② 제시문·MMI·논술(명단에 있는 선생님만)
+function myPublished(cfg = G.cfg) {
+  const n = whoAmI()?.name || "", out = [];
+  if (cfg?.publishedRunId && !(cfg.pmOnly || []).includes(n)) out.push(cfg.publishedRunId);
+  if (cfg?.pmPublishedRunId && (cfg.pmTeachers || []).includes(n)) out.push(cfg.pmPublishedRunId);
+  return out;
+}
+function seenPublished() { try { return myPublished().every((id) => localStorage.getItem(seenKey(id)) === "1"); } catch (_) { return false; } }
 export function setMenuDot() {   // teacher.html mountMenu 가 이름 버튼을 다시 그린 뒤에도 부름
   const on = tipState === "input" || (tipState === "published" && !seenPublished());
   ["acctBtn", "railMe"].forEach((id) => document.getElementById(id)?.classList.toggle("gd-dot", on));
@@ -107,14 +116,15 @@ async function homeTip() {
     const [cfg, sub] = await Promise.all([loadCfg(), getDoc(doc(db, "guidanceSubmit", key))]);
     G.cfg = cfg;
     const done = sub.exists() && sub.data().done;
-    tipState = cfg.publishedRunId ? "published" : cfg.collecting ? (done ? "inputDone" : "input") : "";
+    const open = cfg.collecting || (cfg.pmOnly || []).includes(whoAmI()?.name);
+    tipState = myPublished(cfg).length ? "published" : open ? (done ? "inputDone" : "input") : "";
     setMenuDot();
   } catch (_) { /* 규칙 배포 전이면 조용히 */ }
 }
 // 지도 일지 화면을 열면 '공개됨' 점은 끔 (이 기기에 기억)
 function markSeen() {
-  if (!G.cfg?.publishedRunId) return;
-  try { localStorage.setItem(seenKey(G.cfg.publishedRunId), "1"); } catch (_) { /* 저장 못 해도 다음에 다시 점이 뜰 뿐 */ }
+  if (!myPublished().length) return;
+  try { myPublished().forEach((id) => localStorage.setItem(seenKey(id), "1")); } catch (_) { /* 저장 못 해도 다음에 다시 점이 뜰 뿐 */ }
   setMenuDot();
 }
 
@@ -136,7 +146,7 @@ async function loadMine() {
         getDoc(doc(db, "guidanceUnavail", me.id)),
         getDoc(doc(db, "guidanceSubmit", me.id)),
         getDoc(doc(db, "guidanceSign", me.id)),
-        G.cfg.publishedRunId ? getDoc(doc(db, "guidancePlan", me.id)) : Promise.resolve(null)
+        G.cfg.publishedRunId || G.cfg.pmPublishedRunId ? getDoc(doc(db, "guidancePlan", me.id)) : Promise.resolve(null)
       ]);
       G.days = cleanDays(un.exists() ? un.data().days : {});
       G.submit = sub.exists() ? sub.data() : null;
@@ -156,16 +166,23 @@ function drawMine() {
       <select id="gdWho" style="width:auto"><option value="">— 선택 —</option>${S.staff.map((t) => `<option value="${esc(t.id)}" ${me?.id === t.id ? "selected" : ""}>${esc(t.name)}</option>`).join("")}</select></label>
       <p class="muted" style="margin:6px 0 0">관리자 이메일로 로그인했어요. 전체 현황은 앱 관리 → ⑩ 지도 일지에서 봐요.</p></div>` : "";
   const intro = `<div class="card"><h3>지도 일지</h3>
-    <p class="gd-lead">교사 수당 지급 서류(모의면접 결과 보고서)를 위한 지도 시간 배정이에요. <b>실제로 잡는 모의면접 일정과는 따로</b> 운영돼요.</p>
+    <p class="gd-lead">교사 수당 지급 서류를 위한 지도 시간 배정이에요. <b>생기부 기반 면접</b>과 <b>제시문·MMI·논술</b> 일지는 따로 나와요. <b>실제로 잡는 모의면접 일정과는 따로</b> 운영돼요.</p>
     <p class="gd-lead muted">지도기간 ${esc(dayLabel(cfg.periodStart))} ~ ${esc(dayLabel(cfg.periodEnd))} · 지도는 30분 칸 단위 · 평일 방과후 16:30~18:00 · 야자 19:00~21:30 · 주말 09:00~16:30</p></div>`;
   if (!me) { root.innerHTML = `<div class="gd">${pick}${intro}</div>`; bindWho(); return; }
-  root.innerHTML = `<div class="gd">${pick}${intro}${G.plan && !G.sign?.sign ? signHtml(me) : ""}${G.plan ? planHtml(me) : ""}${G.plan && !G.sign?.sign ? "" : signHtml(me)}${unavailHtml()}${submitHtml()}</div>`;
+  root.innerHTML = `<div class="gd">${pick}${intro}${G.plan && !G.sign?.sign ? signHtml(me) : ""}${G.plan?.rows?.length ? planHtml(me) : ""}${G.plan?.pm?.rows?.length ? pmPlanHtml(G.plan.pm, !!G.sign?.sign, today()) : ""}${G.plan && !G.sign?.sign ? "" : signHtml(me)}${unavailHtml()}${submitHtml()}</div>`;
   bindWho();
   bindSign(me);
   bindUnavail(me);
   bindSubmit(me);
   $("#gdDown", root)?.addEventListener("click", () => downloadMine(me));
+  $("#gdPmDown", root)?.addEventListener("click", async (e) => {
+    const b = e.currentTarget; b.disabled = true;
+    try { await downloadPm(me.name, G.plan.pm, G.sign.sign); } catch (err) { showError(err, "지도 일지 만들기"); } finally { b.disabled = false; }
+  });
 }
+// 입력을 막아도, 생기부 배정표에 없고 아직 일지를 받은 적 없는 선생님(나중에 더해진 선생님)은 불가시간을 넣을 수 있다 (2026-12-17)
+const inMain = (n) => !S.students.length || S.students.some((s) => { const a = s.assign || {}; return !gdSkip(s) && [a.s1, a.s2, a.s3a, a.s3b].includes(n); });
+const isLocked = () => !G.cfg.collecting && !S.ctx.isAdmin && (!!G.plan || inMain(whoAmI()?.name));
 function bindWho() {
   $("#gdWho", root)?.addEventListener("change", (e) => {
     const t = S.staff.find((x) => x.id === e.target.value);
@@ -179,7 +196,7 @@ function planHtml(me) {
   const a = actuals(rows.map((r) => ({ ...r, teacher: me.name })))[me.name] || { r1: 0, r2: 0, r3: 0, min: 0 };
   const t = today();
   const pages = pagesOf(rows);
-  return `<div class="card"><h3>내 지도 일정 <span class="muted" style="font-weight:400;font-size:14px">공개 ${esc(fmtMs(G.plan.publishedAtMs))}</span></h3>
+  return `<div class="card"><h3>생기부 기반 면접 지도 일정 <span class="muted" style="font-weight:400;font-size:14px">공개 ${esc(fmtMs(G.plan.publishedAtMs))}</span></h3>
     <div class="gd-sum"><span>1차 ${a.r1}회</span><span>2차 ${a.r2}회</span><span>3차 ${a.r3}회</span><span>총 ${a.min}분 (${(a.min / 60).toFixed(1)}시간)</span><span>지도 일지 ${pages.length}장</span></div>
     <div class="gd-row"><button type="button" class="btn-primary" id="gdDown" ${G.sign?.sign ? "" : "disabled"}>지도 일지 내려받기 (한글 hwpx)</button>
       ${G.sign?.sign ? '<span class="muted">모든 장에 내 서명이 들어가요.</span>' : '<span class="gd-warn" id="gdNeedSign">위 \'내 서명\'을 먼저 넣어 주세요. 서명을 넣어야 내려받을 수 있어요.</span>'}</div>
@@ -191,7 +208,7 @@ function unavailHtml() {
   return `<div id="gdCal"></div><div class="card" id="gdSum">${sumHtml()}</div>`;
 }
 function sumHtml() {
-  const c = countOf(G.days), rs = rangesOf(G.days), locked = !G.cfg.collecting && !S.ctx.isAdmin;
+  const c = countOf(G.days), rs = rangesOf(G.days), locked = isLocked();
   return `<div class="gd-row"><h3 style="margin:0;flex:1">넣은 불가시간</h3><span class="gd-pill o" id="gdCnt">${c.days}일 · ${c.slots}칸</span><span class="muted" id="gdSaveSt"></span>
       <button type="button" class="btn-sm" id="gdListTg" aria-expanded="${!!G.showList}">${G.showList ? "접기" : "목록으로 보기"}</button></div>
     ${locked ? `<p class="gd-warn" style="margin:8px 0 0">입력 기간이 끝났어요. 고칠 것이 있으면 관리자에게 알려 주세요.</p>` : ""}
@@ -200,7 +217,7 @@ function sumHtml() {
       : `<p class="muted" style="margin:8px 0 0">이어진 날을 묶어 한 줄로 보여 줘요 (예: 10/20 ~ 10/22 종일).</p>`}`;
 }
 function bindUnavail(me) {
-  const locked = !G.cfg.collecting && !S.ctx.isAdmin;
+  const locked = isLocked();
   G.cal = mountCal($("#gdCal", root), { cfg: G.cfg, days: G.days, readOnly: locked, onChange: (days, changed) => {
     G.days = days;
     warnPlan(changed);
@@ -223,7 +240,7 @@ function bindSum(me) {
 }
 // 이미 공개된 지도 일정과 겹치는 칸을 새로 끄면 알림
 function warnPlan(changed) {
-  const hit = (G.plan?.rows || []).filter((r) => changed.includes(r.date) && (G.days[r.date] || []).some((t) => t < r.end && end30(t) > r.start));
+  const hit = [...(G.plan?.rows || []), ...(G.plan?.pm?.rows || [])].filter((r) => changed.includes(r.date) && (G.days[r.date] || []).some((t) => t < r.end && end30(t) > r.start));
   if (hit.length) toast(`이미 공개된 지도 일정 ${hit.length}건과 겹쳐요. 관리자에게 알려 주세요.`, "error", 8000);
 }
 // 누를 때마다 바로 저장 (0.6초 모아서 한 번)
@@ -272,7 +289,7 @@ async function downloadMine(me) {
 }
 
 // ---------- 공통: 파일 만들기 · 내려받기 ----------
-function saveBlob(name, data, type) {
+export function saveBlob(name, data, type) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([data], { type }));
   a.download = name;
@@ -328,11 +345,19 @@ async function bindSign(me) {
   };
 }
 
-// 학생 한 명의 지원 정보 (면접 대학 모두 · 1차 불합격 뺌) — 지도 일지 '지원정보'·'면접유형' 칸
+// 제시문·MMI 로만 면접 보는 대학 (2026-12-17: 이 일지에는 안 적음). 면접 유형 칸이 '제시문'·'MMI' 뿐이거나, 제시문·MMI 명단에 있는 대학인데 유형 칸에 학생부·인성이 없을 때
+const PM_FMT = /제시문|MMI/;
+export function isPmUniv(st, u, groups = pmGroups()) {
+  const f = String(u.format || ""), rec = /학생부|인성/.test(f);
+  if (rec) return false;
+  return PM_FMT.test(f) || groups.some((g) => g.kind !== "논술" && g.students[0].no === String(st?.studentNo) && g.extra.split(",").some((x) => x.trim() && sameUniv(x.trim(), u.univ)));
+}
+const recFmt = (f) => String(f || "").split("+").map((x) => x.trim()).filter((x) => x && !PM_FMT.test(x)).join("+");
+// 학생 한 명의 지원 정보 (생기부 기반으로 면접 보는 대학 모두 · 1차 불합격 뺌) — 지도 일지 '지원정보'·'면접유형' 칸
 export function studentInfo(st) {
-  const us = (st?.universities || []).filter((u) => !announceFailed(u));
+  const all = (st?.universities || []).filter((u) => !announceFailed(u)), rec = all.filter((u) => !isPmUniv(st, u)), us = rec.length ? rec : all;
   const univ = us.map((u) => [univName(u.univ) || u.univ, u.dept].filter(Boolean).join(" ")).filter(Boolean);
-  const fm = [...new Set(us.map((u) => String(u.format || "").trim()).filter(Boolean))];
+  const fm = [...new Set(us.map((u) => recFmt(u.format)).filter(Boolean))];
   return { univ: [...new Set(univ)].join(", "), type: fm.join(", ") || st?.track || "" };
 }
 // 엔진에 넣을 면접일: 1차 불합격 뺀 대학 면접일 중 가장 빠른 날, 없으면 최초 면접일
@@ -354,7 +379,7 @@ export function engineStudents(students, cfg) {
 }
 
 // ================= 관리 ⑩ =================
-let A = { el: null, cfg: null, un: [], subs: {}, run: null, notes: {}, plans: [] };
+export const A = { view: "rec", noteV: {}, pubRun: null, el: null, cfg: null, un: [], subs: {}, run: null, notes: {}, plans: [] };
 export async function renderGuidanceAdmin(el) {
   injectStyle();
   A.el = el;
@@ -366,19 +391,29 @@ export async function renderGuidanceAdmin(el) {
     A.un = un.docs.map((d) => ({ id: d.id, ...d.data() }));
     A.subs = Object.fromEntries(sub.docs.map((d) => [d.id, d.data()]));
     A.notes = Object.fromEntries(notes.docs.map((d) => [d.id, d.data().r || {}]));
+    A.noteV = Object.fromEntries(notes.docs.map((d) => [d.id, d.data().v || 1]));
     A.run = null;
     if (A.cfg.lastRunId) { const r = await getDoc(doc(db, "guidanceRuns", A.cfg.lastRunId)); if (r.exists()) A.run = { id: r.id, ...r.data() }; }
+    A.pubRun = null;
+    if (A.cfg.publishedRunId && A.cfg.publishedRunId !== A.cfg.lastRunId) { const r = await getDoc(doc(db, "guidanceRuns", A.cfg.publishedRunId)); if (r.exists()) A.pubRun = { id: r.id, ...r.data() }; }
+    await loadPmAdmin();
   } catch (e) { showError(e, "지도 일지 불러오기"); el.innerHTML = `<div class="card">불러오지 못했어요. Firestore 규칙이 배포됐는지 확인해 주세요.</div>`; return; }
   drawAdmin();
 }
 
-// 배정표에 나오는 선생님 이름 (13명) + 계정 연결
+/** 공개한 생기부 일지(없으면 마지막 배정) — 제시문·MMI·논술 일지가 피할 시간 */
+export const mainRef = () => (A.cfg?.publishedRunId ? (A.run?.id === A.cfg.publishedRunId ? A.run : A.pubRun) : A.run);
+export const staffOf = (id) => S.staff.find((t) => t.id === id)?.name || "";
+// 생기부 배정표 + 제시문·MMI·논술 명단에 나오는 선생님 + 불가시간을 넣은 선생님 (2026-12-17: 배정표에 없는 선생님이 빠져 안 보이던 것)
 function teacherList() {
   const names = new Set();
   S.students.filter((s) => !gdSkip(s)).forEach((s) => { const a = s.assign || {}; [a.s1, a.s2, a.s3a, a.s3b].forEach((n) => okName(n) && names.add(n)); });
-  return [...names].sort((a, b) => a.localeCompare(b, "ko")).map((name) => ({ name, staff: S.staff.find((t) => t.name === name) || null }));
+  pmGroups().forEach((g) => g.teachers.forEach((t) => names.add(t.name)));
+  A.un.forEach((u) => names.add(staffOf(u.id) || u.staffName));
+  Object.keys(A.subs).forEach((id) => staffOf(id) && names.add(staffOf(id)));
+  return [...names].filter(Boolean).sort((a, b) => a.localeCompare(b, "ko")).map((name) => ({ name, staff: S.staff.find((t) => t.name === name) || null }));
 }
-function signOfName(name) { const st = S.staff.find((t) => t.name === name); return (st && A.signs?.[st.id]?.sign) || ""; }
+export function signOfName(name) { const st = S.staff.find((t) => t.name === name); return (st && A.signs?.[st.id]?.sign) || ""; }
 function unOfName(name) {
   const st = S.staff.find((t) => t.name === name);
   return A.un.find((u) => (st && u.id === st.id) || (!st && u.staffName === name)) || null;
@@ -386,14 +421,16 @@ function unOfName(name) {
 function ctxForCheck(cfg) {
   const students = engineStudents(S.students, cfg);
   const unavail = A.un.flatMap((u) => toUnavailRows(S.staff.find((t) => t.id === u.id)?.name || u.staffName, u.days));
-  return { students, unavail, config: cfg };
+  return { students, unavail, config: cfg, busy: pmBusy() };
 }
 
-function drawAdmin() {
+export function drawAdmin() {
   const el = A.el, cfg = A.cfg, ts = teacherList();
   const doneN = ts.filter((t) => t.staff && A.subs[t.staff.id]?.done).length;
   el.innerHTML = `<div class="gd">
-    <div class="card"><h3>지도 일지</h3><p class="gd-lead muted">수당 서류용 지도 시간 배정이에요. 실제 모의면접 일정·기록은 쓰지 않아요. 순서: 선생님 불가시간 입력 → 설정 확인 → [시간 배정] → 검사 0건 확인 → [AI 내용 작성] → [공개]</p></div>
+    <div class="card"><h3>지도 일지</h3><p class="gd-lead muted">수당 서류용 지도 시간 배정이에요. 실제 모의면접 일정·기록은 쓰지 않아요. 순서: 선생님 불가시간 입력 → 설정 확인 → [시간 배정] → 검사 0건 확인 → [AI 내용 작성] → [공개]</p>
+      <div class="tabs sub" id="gdView" style="margin:10px 0 0;background:var(--bg,#f3f4f6);max-width:100%;overflow-x:auto"><button type="button" data-gdv="rec" class="${A.view === "rec" ? "active" : ""}">생기부 기반 면접</button><button type="button" data-gdv="pm" class="${A.view === "pm" ? "active" : ""}">제시문·MMI·논술</button></div>
+      <p class="muted" style="margin:6px 0 0">두 일지는 기간·양식·내용이 따로예요. 불가시간과 서명은 같이 쓰고, 시간은 서로 겹치지 않게 배정돼요.</p></div>
     <div class="card"><div class="gd-row"><h3 style="margin:0">1. 제출 현황</h3><span class="${doneN === ts.length ? "gd-ok" : "gd-warn"}">${doneN} / ${ts.length}명 입력 완료</span>
       <span class="spacer" style="flex:1"></span><label class="gd-row"><input type="checkbox" id="gdColl" ${cfg.collecting ? "checked" : ""}> 선생님 입력 받기</label></div>
       <div class="table-wrap"><table><thead><tr><th>선생님</th><th class="n">불가 날짜</th><th class="n">불가 칸</th><th>입력 완료</th><th>서명</th><th>마지막 수정</th><th></th></tr></thead><tbody>
@@ -402,13 +439,13 @@ function drawAdmin() {
         <td><button type="button" class="btn-sm" data-gdsee="${esc(t.name)}">달력 보기</button></td></tr>`; }).join("")}
       </tbody></table></div>
       <p class="muted">'계정 없음'인 선생님은 배정표 이름과 같은 이름의 교사 계정이 없어 입력·공개를 못 받아요 (② 교사 계정에서 이름 확인).</p></div>
-    ${settingsHtml(cfg)}
+    ${A.view === "pm" ? pmHtml() : `${settingsHtml(cfg)}
     ${targetHtml()}
     <div class="card"><h3>4. 시간 배정</h3>
       <p class="gd-lead muted">담당교사는 그대로 두고, 불가시간·운영 제외일을 피해 허용 시간대 안에서 무작위로 배정해요. 같은 선생님의 30분 지도는 되도록 이어 붙여 지도 일지 한 장(1시간)에 두 명이 들어가게 해요.</p>
       <div class="gd-row"><button type="button" class="btn-primary" id="gdRun">${A.run ? "다시 배정 (새 무작위)" : "시간 배정"}</button>
       ${doneN < ts.length ? `<span class="gd-warn">아직 입력 완료하지 않은 선생님이 ${ts.length - doneN}명 있어요.</span>` : ""}</div>
-      <div id="gdRunOut">${A.run ? runHtml() : ""}</div></div>
+      <div id="gdRunOut">${A.run ? runHtml() : ""}</div></div>`}
   </div>`;
   bindAdmin();
 }
@@ -447,6 +484,8 @@ function bindAdmin() {
     catch (err) { showError(err, "설정 저장"); e.target.checked = !e.target.checked; }
   };
   $$("[data-gdsee]", el).forEach((b) => b.onclick = () => seeTeacher(b.dataset.gdsee));
+  $$("[data-gdv]", el).forEach((b) => b.onclick = () => { A.view = b.dataset.gdv; drawAdmin(); });
+  if (A.view === "pm") return bindPm(el);
   $("#gcSave", el).onclick = saveSettings;
   $("#gdRun", el).onclick = doRun;
   bindRun();
@@ -492,7 +531,7 @@ async function doRun() {
     const ctx = ctxForCheck(A.cfg);
     const seed = crypto.getRandomValues(new Uint32Array(1))[0] || 7;
     const t0 = performance.now();
-    const res = runEngine({ students: ctx.students, unavail: ctx.unavail, config: { ...A.cfg, seed } });
+    const res = runEngine({ students: ctx.students, unavail: ctx.unavail, busy: ctx.busy, config: { ...A.cfg, seed } });
     const ck = checkRows(res.rows, ctx);
     const id = doc(collection(db, "guidanceRuns")).id;   // 자동 ID (같은 초에 두 번 눌러도 안 겹침)
     const submitted = Object.values(A.subs).filter((s) => s.done).length;
@@ -501,6 +540,7 @@ async function doRun() {
       summary: { students: ctx.students.length, unavail: ctx.unavail.length, submitted }, rows: res.rows, unassigned: res.unassigned, counts: ck.counts };
     await setDoc(doc(db, "guidanceRuns", id), run);
     await setDoc(doc(db, "config", "guidance"), { lastRunId: id }, { merge: true });
+    if (A.run && A.run.id === A.cfg.publishedRunId) A.pubRun = A.run;
     A.cfg.lastRunId = id;
     A.run = { id, ...run };
     toast(`배정했어요: ${res.rows.length}줄, 미배정 ${res.unassigned.length}건`);
@@ -530,8 +570,9 @@ function runHtml() {
       <td><button type="button" class="btn-sm" data-gdhw="${esc(n)}">hwpx</button></td></tr>`; }).join("")}</tbody></table></div>
     <div class="gd-row" style="margin-top:8px"><button type="button" id="gdCsv">전체 일정 CSV</button><button type="button" id="gdAll">선생님 전원 지도 일지 (zip)</button><span class="muted">서명을 넣은 선생님은 서명이 들어가요 (1. 제출 현황의 '서명' 칸).</span></div>
     <h4>5. 면접 내용 및 피드백 (AI 작성)</h4>
-    <p class="muted">학생마다 지원 대학·전형과 학생부(있으면)를 보고 1·2·3차 글을 따로 만들어요. Claude Sonnet 5.5 · 학생 한 명에 약 100~200원, 92명이면 약 1만~2만 원 (추정 · 관리 ⑤ AI 사용 비용에 '지도 일지'로 쌓여요). 이름·학번은 보내지 않아요.</p>
+    <p class="muted">생기부 기반 면접 내용만 써요 (제시문·MMI 는 따로). 학생마다 지원 대학·전형과 학생부(있으면)를 보고 1·2·3차 글을 따로 만들어요. Claude Sonnet 5.5 · 학생 한 명에 약 100~200원, 92명이면 약 1만~2만 원 (추정 · 관리 ⑤ AI 사용 비용에 '지도 일지'로 쌓여요). 이름·학번은 보내지 않아요.</p>
     <div class="gd-row"><b>${haveNotes} / ${needNotes.length}명 작성됨</b><button type="button" class="btn-primary" id="gdAi" ${haveNotes === needNotes.length ? "disabled" : ""}>${haveNotes ? "남은 학생 AI 작성" : "AI 내용 작성"}</button><button type="button" id="gdNotes">학생별 글 보기·고치기</button></div>
+    ${mixedNos(r.rows).length ? `<div class="gd-row" id="gdMixed" style="margin-top:6px"><span class="gd-warn">제시문·MMI 내용이 섞였을 수 있는 학생 ${mixedNos(r.rows).length}명: ${mixedNos(r.rows).map(esc).join(", ")}</span><button type="button" class="btn-sm" id="gdRedo">이 학생들 글 다시 쓰기</button></div>` : ""}
     <div class="gd-prog" id="gdProg" hidden><b></b></div><div id="gdAiMsg" class="muted"></div>
     <h4>6. 공개</h4>
     <p class="muted">공개하면 선생님마다 '지도 일지' 화면에서 내 지도 일정과 지도 일지(hwpx)를 받을 수 있어요. 다시 배정해서 공개하면 새 결과로 바뀌어요.</p>
@@ -547,15 +588,16 @@ function bindRun() {
   $("#gdCsv", el).onclick = () => exportCsv(A.run.rows);
   $("#gdAll", el).onclick = () => downloadAll();
   $("#gdAi", el).onclick = () => runAi();
+  $("#gdRedo", el)?.addEventListener("click", () => runAi(mixedNos(A.run.rows)));
   $("#gdNotes", el).onclick = () => notesModal();
   $("#gdPub", el).onclick = () => publish();
 }
 
+export const csvCell = (v) => { const s = String(v ?? ""); return /[",\n]/.test(s) || /^[=+\-@]/.test(s) ? `"${(/^[=+\-@]/.test(s) ? "'" : "") + s.replace(/"/g, '""')}"` : s; };
 function exportCsv(rows) {
-  const q = (v) => { const s = String(v ?? ""); return /[",\n]/.test(s) || /^[=+\-@]/.test(s) ? `"${(/^[=+\-@]/.test(s) ? "'" : "") + s.replace(/"/g, '""')}"` : s; };
   const by = Object.fromEntries(S.students.map((s) => [s.studentNo, s]));
   const lines = [["교사", "날짜", "요일", "시작", "종료", "분", "차수", "역할", "평일/주말", "학번", "이름"].join(",")];
-  rows.slice().sort((a, b) => a.teacher.localeCompare(b.teacher, "ko") || rowOrder(a, b)).forEach((r) => lines.push([r.teacher, r.date, "일월화수목금토"[new Date(r.date + "T00:00:00").getDay()], r.start, r.end, r.minutes, r.round, r.role, r.dayType, r.studentNo, by[r.studentNo]?.name || r.studentName || ""].map(q).join(",")));
+  rows.slice().sort((a, b) => a.teacher.localeCompare(b.teacher, "ko") || rowOrder(a, b)).forEach((r) => lines.push([r.teacher, r.date, "일월화수목금토"[new Date(r.date + "T00:00:00").getDay()], r.start, r.end, r.minutes, r.round, r.role, r.dayType, r.studentNo, by[r.studentNo]?.name || r.studentName || ""].map(csvCell).join(",")));
   saveBlob(`지도 일정_${today()}.csv`, "﻿" + lines.join("\r\n"), "text/csv;charset=utf-8");
 }
 async function downloadAll() {
@@ -577,25 +619,34 @@ function notesNeeded(rows) {
   rows.forEach((r) => (by[r.studentNo] ||= new Set()).add(r.round));
   return Object.entries(by).map(([no, s]) => ({ no, rounds: ROUNDS.filter((x) => s.has(x)) }));
 }
-async function runAi() {
+// 예전 글(v 1)인데 제시문·MMI 와 관련된 학생이거나, 글에 제시문·MMI 가 나오는 학생 → 다시 쓸 대상
+function mixedNos(rows) {
+  return notesNeeded(rows).map((x) => x.no).filter((no) => {
+    const t = Object.values(A.notes[no] || {}).join("\n"); if (!t) return false;
+    const st = S.students.find((s) => s.studentNo === no);
+    return PM_FMT.test(t) || (A.noteV[no] < 2 && (PM_FMT.test(st?.special || "") || (st?.universities || []).some((u) => PM_FMT.test(u.format || "") || isPmUniv(st, u))));
+  });
+}
+async function runAi(redo = null) {
   const el = A.el, btn = $("#gdAi", el), prog = $("#gdProg", el), msg = $("#gdAiMsg", el);
-  const todo = notesNeeded(A.run.rows).map((x) => ({ ...x, rounds: x.rounds.filter((rd) => !A.notes[x.no]?.[rd]) })).filter((x) => x.rounds.length);
+  const todo = redo ? notesNeeded(A.run.rows).filter((x) => redo.includes(x.no)) : notesNeeded(A.run.rows).map((x) => ({ ...x, rounds: x.rounds.filter((rd) => !A.notes[x.no]?.[rd]) })).filter((x) => x.rounds.length);
   if (!todo.length) return;
-  if (!(await confirmBox({ title: "AI 내용 작성", what: `학생 ${todo.length}명 · 차수 ${todo.reduce((n, x) => n + x.rounds.length, 0)}칸`, note: "몇 분 걸려요. 이 화면을 닫지 마세요. 중간에 멈추면 다시 누르면 남은 학생만 이어서 해요.", yes: "작성 시작" }))) return;
+  if (!(await confirmBox({ title: redo ? "글 다시 쓰기" : "AI 내용 작성", what: `${redo ? "지금 글을 지우고 새로 써요. " : ""}학생 ${todo.length}명 · 차수 ${todo.reduce((n, x) => n + x.rounds.length, 0)}칸`, note: "몇 분 걸려요. 이 화면을 닫지 마세요. 중간에 멈추면 다시 누르면 남은 학생만 이어서 해요.", yes: "작성 시작" }))) return;
   btn.disabled = true; prog.hidden = false;
   const batches = [];
   for (let i = 0; i < todo.length; i += 4) batches.push(todo.slice(i, i + 4));
   let done = 0, fail = [];
   const one = async (batch) => {
-    const students = batch.map((x) => { const st = S.students.find((s) => s.studentNo === x.no) || {}; return { no: x.no, rounds: x.rounds, track: st.track || "", special: st.special || "" }; });
+    const students = batch.map((x) => { const st = S.students.find((s) => s.studentNo === x.no) || {}; return { no: x.no, rounds: x.rounds, track: st.track || "", special: "", omit: (st.universities || []).filter((u) => isPmUniv(st, u)).map((u) => u.univ) }; });
     const r = await aiCall(S.ctx.user, "gjournal", { students }, 360000);
     const why = (e) => e === "no_credit" ? "AI 크레딧 부족" : e;   // (2026-11-20)
     if (!r?.ok) { fail.push(...batch.map((x) => `${x.no}(${why(r?.error) || "실패"})`)); return; }
+    if (redo && !(r.v >= 2)) { fail.push(...batch.map((x) => `${x.no}(booth-ai 새 버전 배포 필요)`)); return; }   // 예전 서버는 제시문 글을 또 씀
     for (const x of batch) {
       const got = r.results?.[x.no];
       if (!got || got.error) { fail.push(`${x.no}(${why(got?.error) || "없음"})`); continue; }
       const merged = { ...(A.notes[x.no] || {}), ...Object.fromEntries(x.rounds.filter((rd) => got[rd]).map((rd) => [rd, got[rd]])) };
-      try { await setDoc(doc(db, "guidanceNotes", x.no), { r: merged, atMs: Date.now() }); A.notes[x.no] = merged; }
+      try { await setDoc(doc(db, "guidanceNotes", x.no), { r: merged, atMs: Date.now(), v: r.v || 1 }); A.notes[x.no] = merged; A.noteV[x.no] = r.v || 1; }
       catch (e) { fail.push(`${x.no}(저장)`); }
     }
   };
@@ -618,7 +669,7 @@ function notesModal() {
     $("#gnSave", body).onclick = async () => {
       const r = { ...(A.notes[no] || {}) };
       $$("[data-rd]", body).forEach((t) => { r[t.dataset.rd] = t.value.trim().slice(0, 1200); });
-      try { await setDoc(doc(db, "guidanceNotes", no), { r, atMs: Date.now(), edited: true }); A.notes[no] = r; toast("저장했어요."); } catch (e) { showError(e, "글 저장"); }
+      try { await setDoc(doc(db, "guidanceNotes", no), { r, atMs: Date.now(), edited: true, v: 2 }); A.notes[no] = r; A.noteV[no] = 2; toast("저장했어요."); } catch (e) { showError(e, "글 저장"); }
     };
   };
   $("#gnPick", body).onchange = draw;
@@ -657,7 +708,9 @@ async function publish() {
     const old = await getDocs(collection(db, "guidancePlan"));
     const keep = new Set(out.map((x) => x.id));
     const now = Date.now();
-    const ops = [...out.map((x) => ["set", x.id, { ...x.data, runId: r.id, publishedAtMs: now }]), ...old.docs.filter((d) => !keep.has(d.id)).map((d) => ["del", d.id])];
+    const pmOf = Object.fromEntries(old.docs.filter((d) => d.data().pm).map((d) => [d.id, { pm: d.data().pm }]));   // 제시문·MMI·논술 일지는 그대로 둔다
+    const ops = [...out.map((x) => ["set", x.id, { ...x.data, ...(pmOf[x.id] || {}), runId: r.id, publishedAtMs: now }]),
+      ...old.docs.filter((d) => !keep.has(d.id)).map((d) => pmOf[d.id] ? ["set", d.id, { staffId: d.id, staffName: d.data().staffName, ...pmOf[d.id] }] : ["del", d.id])];
     for (let i = 0; i < ops.length; i += 400) {
       const b = writeBatch(db);
       ops.slice(i, i + 400).forEach(([k, id, data]) => k === "set" ? b.set(doc(db, "guidancePlan", id), data) : b.delete(doc(db, "guidancePlan", id)));
@@ -665,7 +718,7 @@ async function publish() {
     }
     await setDoc(doc(db, "guidanceRuns", r.id), { status: "published", publishedAtMs: now }, { merge: true });
     await setDoc(doc(db, "config", "guidance"), { publishedRunId: r.id, publishedAtMs: now }, { merge: true });
-    A.cfg.publishedRunId = r.id; A.cfg.publishedAtMs = now;
+    A.cfg.publishedRunId = r.id; A.cfg.publishedAtMs = now; A.pubRun = r;
     toast("공개했어요. 선생님들이 지도 일지를 내려받을 수 있어요.", "ok", 6000);
     drawAdmin();
   } catch (e) { showError(e, "공개"); }

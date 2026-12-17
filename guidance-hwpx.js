@@ -4,7 +4,9 @@
 
 const FILES = ["mimetype", "version.xml", "settings.xml", "META-INF/container.xml", "META-INF/container.rdf", "META-INF/manifest.xml",
   "Contents/content.hpf", "Contents/header.xml", "Contents/section0.xml"];
-let tpl = null;
+// (2026-12-17) 제시문·MMI·논술 양식은 본문만 다르고 글자·문단 모양(header.xml)은 같은 파일이라 본문 한 개만 따로 둔다
+const PM_SECTION = "Contents/section0-pm.xml";
+let tpl = null, tplPm = null;
 /** 양식 파일 읽기 (한 번만). loader(path) → 글자 */
 export async function loadTemplate(loader = (p) => fetch("guidance-form/" + p, { cache: "no-cache" }).then((r) => { if (!r.ok) throw new Error("양식 파일을 못 읽었어요: " + p); return r.text(); })) {
   if (tpl) return tpl;
@@ -12,6 +14,14 @@ export async function loadTemplate(loader = (p) => fetch("guidance-form/" + p, {
   for (const f of FILES) out[f] = await loader(f);
   tpl = out;
   return tpl;
+}
+/** 제시문·MMI·논술 지도 결과 보고서 양식 */
+export async function loadPmTemplate(loader) {
+  if (tplPm) return tplPm;
+  const base = await loadTemplate(loader);
+  const sec = await (loader ? loader(PM_SECTION) : fetch("guidance-form/" + PM_SECTION, { cache: "no-cache" }).then((r) => { if (!r.ok) throw new Error("양식 파일을 못 읽었어요: " + PM_SECTION); return r.text(); }));
+  tplPm = { ...base, "Contents/section0.xml": sec };
+  return tplPm;
 }
 
 export const xmlEsc = (s) => String(s ?? "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "")
@@ -46,6 +56,8 @@ function setCell(tc, lines, st = null) {   // st: { cp, pp } 를 주면 그 글�
 
 // 양식 칸 순서 (section0.xml 표의 <hp:tc> 차례)
 const C = { date: 2, teacher: 4, time: 6, noL: 14, noR: 16, nameL: 18, nameR: 20, univL: 22, univR: 24, typeL: 26, typeR: 28, bodyL: 30, bodyR: 31 };
+// 제시문·MMI·논술 양식: 학생 칸이 하나(넓음), '구분' 칸
+const CP = { date: 2, teacher: 4, time: 6, no: 14, name: 16, univ: 18, kind: 20, body: 22 };
 const WEEK = "일월화수목금토";
 function dateText(s) {
   const [y, m, d] = s.split("-").map(Number);
@@ -93,9 +105,9 @@ export function linesOf(t, w = SIDE_W, k = 1) {   // k: 글자 크기 비율 (12
 export const FIT_STEPS = [[1200, 180], [1100, 160], [1000, 160], [1000, 140], [900, 140], [900, 130], [800, 130]];
 const BODY_W = 19800, BODY_K = 0.95;   // 칸 글 너비 20332 · 양식 글자 장평 90% — 조금 넉넉히 잡음
 /** 글(문단 배열)이 높이 h 안에 들어오는 첫 단계 번호. 끝까지 안 들어오면 마지막 단계 */
-export function fitStep(paras, h) {
+export function fitStep(paras, h, bw = BODY_W) {
   for (const [i, [sz, pct]] of FIT_STEPS.entries()) {
-    const n = paras.reduce((m, t) => m + linesOf(t, BODY_W, sz / 1200 * BODY_K), 0);
+    const n = paras.reduce((m, t) => m + linesOf(t, bw, sz / 1200 * BODY_K), 0);
     if ((n + 1) * sz * pct / 100 + 300 <= h) return i;
   }
   return FIT_STEPS.length - 1;
@@ -115,6 +127,39 @@ export function fitStyles(header, cp0, pp0) {
 
 /** signSize: { w, h } 를 주면 지도교사 칸에 서명 그림(BinData sign1)을 넣는다 */
 export function fillSection(t, teacher, pages, info, note, signSize = null) {
+  const side = (r) => r ? {
+    no: r.studentNo, name: r.studentName || "", univ: info(r.studentNo).univ || "", type: info(r.studentNo).type || "",
+    body: [`[${ROUND_HEAD[r.round]}${r.role ? " · " + r.role : ""}]`, ...String(note(r.studentNo, r.round) || "").split(/\n+/).map((x) => x.trim()).filter(Boolean)]
+  } : { no: "", name: "", univ: "", type: "", body: [] };
+  return fillPages(t, teacher, pages, (pg) => {
+    const L = side(pg.items[0]), R = side(pg.items[1]);
+    return {
+      val: {
+        [C.date]: [dateText(pg.date)], [C.teacher]: [`${teacher}  (인)`], [C.time]: [`${pg.start} ~ ${pg.end}`],
+        [C.noL]: [L.no], [C.noR]: [R.no], [C.nameL]: [L.name], [C.nameR]: [R.name], [C.univL]: [L.univ], [C.univR]: [R.univ],
+        [C.typeL]: [L.type], [C.typeR]: [R.type], [C.bodyL]: L.body, [C.bodyR]: R.body
+      },
+      tops: [[L.name, R.name], [L.univ, R.univ], [L.type, R.type]], bodies: [C.bodyL, C.bodyR]
+    };
+  }, { body: C.bodyL, sideW: SIDE_W, bodyW: BODY_W }, signSize);
+}
+const PM_SIDE_W = 35000, PM_BODY_W = 40200;   // 넓은 칸(36126)·내용 칸(41461)의 글 너비
+/** pages: [{ date, start, end, nos:[학번], names:[이름], univ, kind:'제시문'|'MMI'|'논술', head, text }] */
+export function fillPmSection(t, teacher, pages, signSize = null) {
+  return fillPages(t, teacher, pages, (pg) => {
+    const no = pg.nos.join(", "), name = pg.names.join(", ");
+    return {
+      val: {
+        [CP.date]: [dateText(pg.date)], [CP.teacher]: [`${teacher}  (인)`], [CP.time]: [`${pg.start} ~ ${pg.end}`],
+        [CP.no]: [no], [CP.name]: [name], [CP.univ]: [pg.univ || ""], [CP.kind]: [["제시문", "MMI", "논술"].map((k) => (k === pg.kind ? "■ " : "□ ") + k).join("  ")],
+        [CP.body]: [`[${pg.head}]`, ...String(pg.text || "").split(/\n+/).map((x) => x.trim()).filter(Boolean)]
+      },
+      tops: [[no], [name], [pg.univ || ""]], bodies: [CP.body]
+    };
+  }, { body: CP.body, sideW: PM_SIDE_W, bodyW: PM_BODY_W }, signSize);
+}
+// 두 양식이 같이 쓰는 쪽 채우기. make(쪽) → { val:{칸 번호:[문단]}, tops:[늘어날 수 있는 위쪽 줄마다 [글…]], bodies:[내용 칸 번호] }
+function fillPages(t, teacher, pages, make, lay, signSize) {
   const sec = t["Contents/section0.xml"];
   const a = sec.indexOf(">", sec.indexOf("<hs:sec")) + 1, z = sec.lastIndexOf("</hs:sec>");
   const tops = topParagraphs(sec.slice(a, z));
@@ -122,33 +167,24 @@ export function fillSection(t, teacher, pages, info, note, signSize = null) {
   const [p0, p1, p2, p3] = tops;
   const cells = (tbl) => [...tbl.matchAll(/<hp:tc [^>]*>[\s\S]*?<\/hp:tc>/g)];
   const tblId = Number((p3.match(/<hp:tbl id="(\d+)"/) || [])[1] || 1000);
-  const ST = bodyStyles(t);
+  const ST = bodyStyles(t, lay.body);
   const out = [];
   pages.forEach((pg, k) => {
-    const side = (r) => r ? {
-      no: r.studentNo, name: r.studentName || "", univ: info(r.studentNo).univ || "", type: info(r.studentNo).type || "",
-      body: [`[${ROUND_HEAD[r.round]}${r.role ? " · " + r.role : ""}]`, ...String(note(r.studentNo, r.round) || "").split(/\n+/).map((x) => x.trim()).filter(Boolean)]
-    } : { no: "", name: "", univ: "", type: "", body: [] };
-    const L = side(pg.items[0]), R = side(pg.items[1]);
-    const val = {
-      [C.date]: [dateText(pg.date)], [C.teacher]: [`${teacher}  (인)`], [C.time]: [`${pg.start} ~ ${pg.end}`],
-      [C.noL]: [L.no], [C.noR]: [R.no], [C.nameL]: [L.name], [C.nameR]: [R.name], [C.univL]: [L.univ], [C.univR]: [R.univ],
-      [C.typeL]: [L.type], [C.typeR]: [R.type], [C.bodyL]: L.body, [C.bodyR]: R.body
-    };
+    const { val, tops: grow, bodies } = make(pg);
     // 위쪽 칸이 늘어나는 만큼 아래 칸을 줄인다
-    const extra = [[L.name, R.name], [L.univ, R.univ], [L.type, R.type]].reduce((n, [a, b]) => n + (Math.max(linesOf(a), linesOf(b)) - 1) * LINE_H, 0);
+    const extra = grow.reduce((n, l) => n + (Math.max(...l.map((x) => linesOf(x, lay.sideW))) - 1) * LINE_H, 0);
     const bodyH = Math.max(BODY_MIN, BODY_H - SAFE_H - extra);
-    const [fsz, fpct] = FIT_STEPS[Math.max(fitStep(L.body, bodyH), fitStep(R.body, bodyH))];   // 두 칸 가운데 더 긴 쪽에 맞춤
+    const [fsz, fpct] = FIT_STEPS[Math.max(...bodies.map((i) => fitStep(val[i], bodyH, lay.bodyW)))];   // 두 칸 가운데 더 긴 쪽에 맞춤
     const bodySt = fsz === 1200 && fpct === 180 ? null : { cp: ST.cp[fsz], pp: ST.pp[fpct] };
     let tbl = p3, shift = 0;
     for (const [i, m] of cells(p3).entries()) {
       if (!(i in val)) continue;
-      const nw = setCell(m[0], val[i].filter((x) => x !== undefined), i === C.bodyL || i === C.bodyR ? bodySt : null);
+      const nw = setCell(m[0], val[i].filter((x) => x !== undefined), bodies.includes(i) ? bodySt : null);
       tbl = tbl.slice(0, m.index + shift) + nw + tbl.slice(m.index + shift + m[0].length);
       shift += nw.length - m[0].length;
     }
     tbl = tbl.replace(/<hp:tbl id="\d+"/, `<hp:tbl id="${tblId + k}"`);
-    if (tbl.split(`height="${BODY_H}"`).length !== 4) throw new Error("양식 모양이 예상과 달라요 (면접 내용 칸 높이)");
+    if (tbl.split(`height="${BODY_H}"`).length !== bodies.length + 2) throw new Error("양식 모양이 예상과 달라요 (면접 내용 칸 높이)");
     tbl = tbl.split(`height="${BODY_H}"`).join(`height="${bodyH}"`).replace(`height="${TBL_H}" heightRelTo`, `height="${TBL_H - (BODY_H - bodyH)}" heightRelTo`);
     if (signSize) {   // '이름  (인)' → '이름  ' + 서명 그림 + ' (인)'
       const mark = `<hp:t>${xmlEsc(`${teacher}  (인)`)}</hp:t></hp:run>`, at = tbl.indexOf(mark);
@@ -163,9 +199,9 @@ export function fillSection(t, teacher, pages, info, note, signSize = null) {
   return sec.slice(0, a) + body + sec.slice(z);
 }
 
-/** 본문 칸(양식 31번째 칸)의 글자·문단 모양 번호를 읽어 작은 모양들을 더한 header */
-function bodyStyles(t) {
-  const tc = [...t["Contents/section0.xml"].matchAll(/<hp:tc [^>]*>[\s\S]*?<\/hp:tc>/g)][C.bodyL];
+/** 본문 칸의 글자·문단 모양 번호를 읽어 작은 모양들을 더한 header */
+function bodyStyles(t, body = C.bodyL) {
+  const tc = [...t["Contents/section0.xml"].matchAll(/<hp:tc [^>]*>[\s\S]*?<\/hp:tc>/g)][body];
   const pp0 = tc && (tc[0].match(/<hp:p [^>]*paraPrIDRef="(\d+)"/) || [])[1], cp0 = tc && (tc[0].match(/<hp:run charPrIDRef="(\d+)"/) || [])[1];
   if (!pp0 || !cp0) throw new Error("양식 모양이 예상과 달라요 (면접 내용 칸)");
   return fitStyles(t["Contents/header.xml"], cp0, pp0);
@@ -173,15 +209,22 @@ function bodyStyles(t) {
 
 /** sign: 선생님 서명 그림(data:image/png…) — 있으면 모든 장의 지도교사 칸에 넣는다 */
 export function buildHwpx(t, teacher, pages, info, note, sign = "") {
+  return pack(t, (sz) => fillSection(t, teacher, pages, info, note, sz), C.bodyL, sign, `2027 대입 모의면접 결과 보고서 - ${teacher} (${pages.length}쪽)`);
+}
+/** 제시문·MMI·논술 지도 결과 보고서 (t = loadPmTemplate) */
+export function buildPmHwpx(t, teacher, pages, sign = "") {
+  return pack(t, (sz) => fillPmSection(t, teacher, pages, sz), CP.body, sign, `2027 대입 제시문·MMI·논술 지도 결과 보고서 - ${teacher} (${pages.length}쪽)`);
+}
+function pack(t, fill, body, sign, prv) {
   const png = sign ? dataUrlToBytes(sign) : null, sz = png ? pngSizeOf(png) : null, has = !!(sz && sz.w > 0 && sz.h > 0);
-  const files = { ...t, "Contents/section0.xml": fillSection(t, teacher, pages, info, note, has ? sz : null), "Contents/header.xml": bodyStyles(t).header };
+  const files = { ...t, "Contents/section0.xml": fill(has ? sz : null), "Contents/header.xml": bodyStyles(t, body).header };
   if (has) {
     const hpf = files["Contents/content.hpf"], at = '<opf:item id="section0"';
     if (hpf.split(at).length !== 2) throw new Error("양식 모양이 예상과 달라요 (파일 목록)");
     files["Contents/content.hpf"] = hpf.replace(at, '<opf:item id="sign1" href="BinData/sign1.png" media-type="image/png" isEmbeded="1"/>' + at);
     files["BinData/sign1.png"] = png;
   }
-  files["Preview/PrvText.txt"] = `2027 대입 모의면접 결과 보고서 - ${teacher} (${pages.length}쪽)`;
+  files["Preview/PrvText.txt"] = prv;
   const order = ["mimetype", ...Object.keys(files).filter((f) => f !== "mimetype")];
   return zipStore(order.map((name) => ({ name, data: files[name] })));
 }

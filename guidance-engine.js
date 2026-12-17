@@ -48,6 +48,7 @@ const validT = (x) => !!x && x !== "미정" && x !== "-";
  *   unavail:  [{ teacher, from, to, start, end }]      // start·end 가 없으면 종일
  *   config:   { periodStart, periodEnd, earlyStart, excluded:[], weeklyMax, dailyMax, prepDays, prepDaysSpecial, seed, improvePasses? }
  * }
+ * busy: [{ teacher, date, start, end, students:[학번] }] — 제시문·MMI·논술 일지에서 이미 쓴 시간 (교사·학생 모두 피함, 2026-12-17)
  * early: 그 날짜 '전'에 담임 1차 1회 (원본 비고 '9/16 전 담임 1회'). 2·3차는 그 날짜 '뒤'
  */
 export function run(input) {
@@ -67,6 +68,12 @@ export function run(input) {
     let s = toMin(u.start), e = toMin(u.end);
     if (s == null || e == null || e <= s) { s = 0; e = 1440; }      // 시간 없음 = 종일 불가
     for (let d = a; d <= b; d++) ((un[u.teacher] ||= {})[d] ||= []).push([s, e]);
+  });
+  const other = {};   // 학생별 [날,시작,끝] — 다른 지도 일지
+  (input.busy || []).forEach((b) => {
+    const d = toDayNum(b.date), x = [toMin(b.start), toMin(b.end)]; if (d == null) return;
+    ((un[b.teacher] ||= {})[d] ||= []).push(x);
+    (b.students || []).forEach((no) => ((other[no] ||= {})[d] ||= []).push(x));
   });
   const teacherFree = (t, d, s, e) => !(un[t]?.[d] || []).some((x) => s < x[1] && e > x[0]);
 
@@ -149,7 +156,7 @@ export function run(input) {
   function hardOk(tk, d, s, e) {
     if (excluded[d]) return false;
     for (const t of tk.teachers) if (!teacherFree(t, d, s, e) || overlaps(busyT[t]?.[d], s, e)) return false;
-    return !overlaps(busyS[tk.sid]?.[d], s, e);
+    return !overlaps(busyS[tk.sid]?.[d], s, e) && !overlaps(other[tk.sid]?.[d], s, e);
   }
   // 30분 지도가 같은 선생님의 짝 없는 30분 지도와 바로 이어지면 → 지도 일지 한 장(1시간), 학교에 한 번 더 남는 것도 아님
   function pairsWith(t, d, s, e) {

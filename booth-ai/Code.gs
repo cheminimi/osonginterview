@@ -985,14 +985,15 @@ function aiqSelfTest() {
 var GJ_MAX_STUDENTS = 5;
 var GJ_MODEL = 'claude-sonnet-5-5';   // (2026-11-13) 지도 일지 글은 Sonnet 5.5 (Opus 의 절반 값, 사용자 결정) — AI 맞춤 질문(AIQ_MODEL)은 Opus 그대로
 var GJ_EFFORT = 'low';
-var GJ_ROUNDS = { '1차': 'r1', '2차': 'r2', '3차': 'r3' };
+var GJ_ROUNDS = { '1차': 'r1', '2차': 'r2', '3차': 'r3', '3차-2': 'r3b' };   // 3차-2 = 3차 2위원 (v 3, 2026-12-17: 두 위원이 따로 진행)
 var GJ_SYSTEM = [
   '너는 고등학교 대입 면접 지도 교사가 학교에 내는 "모의면접 결과 보고서"의 [면접 내용 및 피드백] 칸 초안을 쓴다.',
   '차수별 성격',
   '- 1차(담임, 60분, 학생부 분석): 학생부에서 면접에 쓸 핵심 활동 2~3개와 강점·보완점을 분석하고, 지원 대학 면접 방식을 안내하고, 예상 질문 2~3개를 함께 뽑은 내용.',
   '- 2차(교과 교사, 30분 = 면접 15분 + 피드백 15분): 지원 학과와 이어지는 교과·탐구 활동 중심 모의면접. 실제로 물은 질문 2~3개를 따옴표로 적고, 답변 구조·근거·개념 이해에 대한 피드백.',
-  '- 3차(면접관 2인, 30분, 실전 모의면접): 지원 대학 면접 형식에 맞춘 실전 질문 2~3개(꼬리질문 포함)를 따옴표로 적고, 태도·시간 배분·꼬리질문 대응·마무리 발언에 대한 피드백.',
-  '- 차수끼리 같은 질문·같은 내용을 되풀이하지 않는다. 1차 → 2차 → 3차로 갈수록 깊어지게 쓴다.',
+  '- 3차(실전 모의면접, 30분): 두 위원이 서로 다른 날 따로 진행한다. 3차 = 1위원, 3차-2 = 2위원이며 묻는 활동과 질문이 서로 달라야 한다. 지원 대학 면접 형식에 맞춘 실전 질문 2~3개(꼬리질문 포함)를 따옴표로 적고, 태도·시간 배분·꼬리질문 대응·마무리 발언에 대한 피드백.',
+  '- 차수끼리 같은 질문·같은 내용을 되풀이하지 않는다.',
+  '- 차수는 진행한 날짜의 순서가 아니다(3차를 1차보다 먼저 했을 수도 있다). 그러므로 "지난 시간", "1차에서 정리한 내용을 바탕으로", "다음 차수에서"처럼 다른 지도나 앞뒤 순서를 언급하지 않고, 저마다 따로 읽어도 말이 되게 쓴다.',
   '- 이 보고서는 학생부 기반 면접 지도만 적는다. 제시문·MMI(다중미니면접)·논술 지도는 다른 보고서에 쓰므로 낱말도 내용도 쓰지 않는다. 기본 인성이면 인성·공동체 질문 중심으로 쓴다.',
   '쓰는 법',
   '- 학교 문서 말투의 개조식: "~함", "~하도록 지도함", "~을 점검함". 학생에게 말하는 말투(~해요)는 쓰지 않는다.',
@@ -1032,7 +1033,7 @@ function gjournal_(b, who, t0) {
     results[k.no] = o;
   });
   log_('gjournal', t0, null, true, '');
-  return { ok: true, v: 2, results: results };
+  return { ok: true, v: 3, results: results };
 }
 // '학생부 기반+제시문' → '학생부 기반' · '제시문' → ''
 function gjFmt_(f) { return String(f || '').split('+').filter(function (x) { return x && !/제시문|MMI/.test(x); }).join('+'); }
@@ -1111,7 +1112,7 @@ function gjpmSelfTest() {
 function gjournalSelfTest() {
   var rec = { sections: [{ key: 'creative', title: '창의적 체험활동', rows: [{ label: '2학년 동아리활동', text: '(화학탐구반) 산화·환원 반응을 이용한 손난로 만들기 실험에서 철가루와 소금물 비율을 바꾸어 온도 변화를 측정하고, 오차 원인을 분석하여 보고서로 정리함.' }] }] };
   var t = Date.now(), before = (usageReport_().months[month_()] || {}).kinds || {};
-  var rs = claudeAll_([gjReq_(recRows_(rec), [{ univ: '충북대학교', dept: '화학과', admission: '학생부종합', format: '학생부 기반' }], ['1차', '2차', '3차'], { track: '학생부 기반' })], 'gjournal');
+  var rs = claudeAll_([gjReq_(recRows_(rec), [{ univ: '충북대학교', dept: '화학과', admission: '학생부종합', format: '학생부 기반' }], ['1차', '2차', '3차', '3차-2'], { track: '학생부 기반' })], 'gjournal');
   var r = rs[0];
   console.log('지도 일지 초안: ' + (Date.now() - t) + 'ms · ' + (r.ok ? ['r1', 'r2', 'r3'].map(function (k) { return k + ' ' + String(r.data[k] || '').length + '자'; }).join(' · ') + ' · ' + r.model : '실패 ' + r.error));
   if (r.ok) console.log(r.data.r2);

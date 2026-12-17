@@ -3,6 +3,7 @@
 //  - 실제 면접 기록(예약·대면 기록)은 쓰지 않는다 → 고정 행 없음
 //  - 같은 조건이면 '이른 날짜' 대신 무작위 (seed 로 다시 돌려도 같은 결과)
 //  - 한 선생님의 30분 지도(2·3차)는 되도록 앞뒤로 붙인다 → 지도 일지 한 장 = 1시간에 두 명
+// (2026-12-17 사용자) 1·2·3차는 순서 없이 아무 차수나 먼저 해도 되고, 3차 1위원·2위원은 따로따로 진행한 것으로 배정한다 → 지도 하나하나가 독립
 // 담당교사는 절대 바꾸지 않고 '언제'만 정한다. 시간이 없으면 그 차수는 미배정으로 남기고 이유를 적는다.
 
 const DAY_MS = 86400000;
@@ -49,6 +50,7 @@ const validT = (x) => !!x && x !== "미정" && x !== "-";
  *   config:   { periodStart, periodEnd, earlyStart, excluded:[], weeklyMax, dailyMax, prepDays, prepDaysSpecial, seed, improvePasses? }
  * }
  * busy: [{ teacher, date, start, end, students:[학번] }] — 제시문·MMI·논술 일지에서 이미 쓴 시간 (교사·학생 모두 피함, 2026-12-17)
+ * 면접일 전날까지·같은 학생이 같은 시각에 두 지도를 받지 않는 것은 그대로
  * early: 그 날짜 '전'에 담임 1차 1회 (원본 비고 '9/16 전 담임 1회'). 2·3차는 그 날짜 '뒤'
  */
 export function run(input) {
@@ -124,7 +126,7 @@ export function run(input) {
     if (validT(st.t2)) list.push({ round: "2차", teachers: [st.t2], dur: 30 });
     if (validT(st.t3a) && validT(st.t3b)) {
       if (st.t3a === st.t3b) badSource.push({ studentNo: st.id, studentName: st.name, round: "3차", teachers: st.t3a, reason: "3차 1위원·2위원이 같은 선생님(원본 배정 확인)" });
-      else list.push({ round: "3차", teachers: [st.t3a, st.t3b], dur: 30 });
+      else list.push({ round: "3차", role: "1위원", teachers: [st.t3a], dur: 30 }, { round: "3차", role: "2위원", teachers: [st.t3b], dur: 30 });
     }
     list.forEach((tk, i) => {
       Object.assign(tk, { sid: st.id, student: st, seq: i });
@@ -134,7 +136,7 @@ export function run(input) {
         const lo = Math.max(P0, early + 1);   // 다음 면접 전날까지 (면접일이 그보다 앞이면 = 이미 본 첫 면접 → 기간 끝까지)
         Object.assign(tk, { lo, hi: iv != null && iv - 1 >= lo ? Math.min(P1, iv - 1) : P1, prepStart: lo, lateFrom: lo, rule: "첫 면접 이후" });
       } else {
-        Object.assign(tk, { lo: P0, hi: iv != null ? Math.min(P1, iv - 1) : P1, prepStart: iv != null ? Math.max(P0, iv - prep) : P0, rule: "" });
+        Object.assign(tk, { lo: P0, hi: iv != null ? Math.min(P1, iv - 1) : P1, prepStart: iv != null ? Math.max(P0, iv - prep) : P0, rule: "" }, st.past ? { lateFrom: P0 } : {});   // past: 면접이 지도기간 전에 끝난 학생 → 되도록 이른 날
       }
       tasks.push(tk);
     });
@@ -178,16 +180,11 @@ export function run(input) {
     if (busyS[tk.sid]?.[d]?.length) c += 40;                            // 같은 날 두 번 지도 지양
     return c + rand() * W.rand;                                         // 같은 조건이면 무작위
   }
-  function candidates(tk, after, before) {
+  function candidates(tk) {
     const out = [];
-    let lo = tk.lo, hi = tk.hi;
-    if (after && after.day > lo) lo = after.day;
-    if (before && before.day < hi) hi = before.day;
-    for (let d = lo; d <= hi; d++) {
+    for (let d = tk.lo; d <= tk.hi; d++) {
       for (const s of starts(tk.dur, isWeekend(d))) {
         const e = s + tk.dur;
-        if (after && d === after.day && s < after.e) continue;
-        if (before && d === before.day && e > before.s) continue;
         if (!hardOk(tk, d, s, e)) continue;
         out.push({ day: d, s, e, c: cost(tk, d, s, e) });
       }
@@ -196,109 +193,62 @@ export function run(input) {
   }
 
   // ---------- 미배정 이유 ----------
-  function diagnose(tk, after) {
+  function diagnose(tk) {
     if (tk.hi < tk.lo) return "학생 면접일 이전 가능시간 부족(지도 기간 안에 면접 전 날짜 없음 — 면접 전 담임 1회 학생이면 설정에 기준일을 넣어 주세요)";
-    const freeEach = tk.teachers.map(() => false);
-    let common = false, commonAfter = false;
+    const t = tk.teachers[0];
     for (let d = tk.lo; d <= tk.hi; d++) {
       if (excluded[d]) continue;
-      for (const s of starts(tk.dur, isWeekend(d))) {
-        const e = s + tk.dur;
-        let all = true;
-        tk.teachers.forEach((t, k) => { if (teacherFree(t, d, s, e)) freeEach[k] = true; else all = false; });
-        if (all) { common = true; if (!after || d > after.day || (d === after.day && s >= after.e)) commonAfter = true; }
-      }
+      if (starts(tk.dur, isWeekend(d)).some((s) => teacherFree(t, d, s, s + tk.dur))) return "기존 일정과 충돌(가능시간이 모두 다른 지도로 사용됨)";
     }
-    const none = tk.teachers.filter((t, k) => !freeEach[k]);
-    if (none.length) return `담당교사의 모든 시간 불가(${none.join(", ")})`;
-    if (!common) return tk.teachers.length > 1 ? "두 3차 교사의 공통 가능시간 없음" : "담당교사의 모든 시간 불가";
-    if (!commonAfter) return "학생 면접일 이전 가능시간 부족(앞 차수 이후 남은 시간 없음)";
-    return "기존 일정과 충돌(가능시간이 모두 다른 지도로 사용됨)";
+    return `담당교사의 모든 시간 불가(${t})`;
   }
 
-  // ---------- 학생 한 명의 차수를 함께 고르기 (3차부터, 2차는 3차 전, 1차는 2차 전) ----------
+  // ---------- 학생 한 명의 지도를 고를 곳이 적은 것부터 하나씩 (차수 순서 없음) ----------
+  const put = (tk, c) => { Object.assign(tk, { day: c.day, s: c.s, e: c.e }); occupy(tk, c.day, c.s, c.e); };
+  const lift = (tk) => { unoccupy(tk); tk.day = undefined; };
   function placeStudent(st) {
-    const todo = st.tasks;
-    const order = todo.map((t, i) => i).reverse();
-    let best = null, K = 10;
-    function bound(idx, chosen) {
-      let after = null, before = null;
-      todo.forEach((t, j) => {
-        const c = chosen[j]; if (j === idx || !c) return;
-        if (j < idx && (!after || c.day > after.day || (c.day === after.day && c.e > after.e))) after = { day: c.day, e: c.e };
-        if (j > idx && (!before || c.day < before.day || (c.day === before.day && c.s < before.s))) before = { day: c.day, s: c.s };
-      });
-      return [after, before];
-    }
-    function dfs(k, chosen, total) {
-      if (best && total >= best.total) return;
-      if (k === order.length) { best = { total, chosen: chosen.slice() }; return; }
-      const idx = order[k], tk = todo[idx];
-      const [a, b] = bound(idx, chosen);
-      const cands = candidates(tk, a, b);
-      const lim = k === order.length - 1 ? 1 : K;
-      let tried = 0;
-      for (let i = 0; i < cands.length && tried < lim; i++) {
-        const c = cands[i]; let extra = 0, clash = false;
-        todo.forEach((o, j) => {
-          const x = chosen[j]; if (!x || j === idx || x.day !== c.day) return;
-          if (c.s < x.e && c.e > x.s) clash = true;
-          extra += 40;
-        });
-        if (clash) continue;
-        tried++;
-        chosen[idx] = c;
-        dfs(k + 1, chosen, total + c.c + extra);
-        chosen[idx] = undefined;
-      }
-    }
-    for (const w of [12, 40, 100000]) { if (best) break; K = w; dfs(0, [], 0); }
-    if (!best) return null;
-    best.chosen.forEach((c, i) => {
-      if (!c) return; const tk = todo[i];
-      Object.assign(tk, { day: c.day, s: c.s, e: c.e });
-      occupy(tk, c.day, c.s, c.e);
-    });
-    return best.total;
+    st.tasks.filter((t) => t.day === undefined).map((tk) => ({ tk, n: candidates(tk).length })).sort((a, b) => a.n - b.n)
+      .forEach(({ tk }) => { const c = candidates(tk)[0]; if (c) put(tk, c); });
   }
+  students.forEach(placeStudent);
 
-  const failed = [];
-  students.forEach((st) => { if (st.tasks.length && placeStudent(st) == null) failed.push(st); });
-
-  // 고르게 하기: 모두 넣은 뒤 한 명씩 빼고 다시 넣는다
+  // 고르게 하기: 모두 넣은 뒤 한 명씩 빼고 다시 넣는다 (넣은 개수가 줄면 되돌림)
   const passes = cfg.improvePasses ?? 2;
   for (let p = 0; p < passes; p++) {
     students.forEach((st) => {
-      if (failed.includes(st)) return;
-      const mov = st.tasks.filter((t) => t.day !== undefined);
-      if (!mov.length) return;
-      const old = mov.map((t) => ({ t, day: t.day, s: t.s, e: t.e }));
-      mov.forEach(unoccupy);
-      if (placeStudent(st) == null) old.forEach((o) => { Object.assign(o.t, { day: o.day, s: o.s, e: o.e }); occupy(o.t, o.day, o.s, o.e); });
+      const old = st.tasks.filter((t) => t.day !== undefined).map((t) => ({ t, c: { day: t.day, s: t.s, e: t.e } }));
+      old.forEach((o) => lift(o.t));
+      placeStudent(st);
+      const now = st.tasks.filter((t) => t.day !== undefined);
+      if (now.length < old.length) { now.forEach(lift); old.forEach((o) => put(o.t, o.c)); }
     });
   }
-
-  // 함께 못 넣은 학생: 순서를 지키며 되는 차수만, 나머지는 미배정
+  // 자리가 없던 지도: 같은 선생님의 다른 지도 하나를 다른 시간으로 옮겨 자리를 만든다
   const unassigned = [...badSource];
-  failed.forEach((st) => {
-    let last = null;
-    st.tasks.forEach((tk) => {
-      const c = candidates(tk, last, null)[0];
-      if (c) { Object.assign(tk, { day: c.day, s: c.s, e: c.e }); occupy(tk, c.day, c.s, c.e); last = { day: c.day, e: c.e }; }
-      else unassigned.push({ studentNo: st.id, studentName: st.name, round: tk.round, teachers: tk.teachers.join(" + "), reason: diagnose(tk, last) });
-    });
+  tasks.filter((t) => t.day === undefined).forEach((tk) => {
+    let c = candidates(tk)[0];
+    if (!c && tk.hi >= tk.lo) for (const o of tasks) {
+      if (o === tk || o.day === undefined || o.teachers[0] !== tk.teachers[0] || o.day < tk.lo || o.day > tk.hi) continue;
+      const was = { day: o.day, s: o.s, e: o.e };
+      lift(o);
+      const x = candidates(tk)[0];
+      if (x) { put(tk, x); const y = candidates(o)[0]; if (y) { put(o, y); c = null; break; } lift(tk); }
+      put(o, was);
+    }
+    if (c) put(tk, c);
+    if (tk.day === undefined) unassigned.push({ studentNo: tk.sid, studentName: tk.student.name, round: tk.round + (tk.role ? " " + tk.role : ""), teachers: tk.teachers[0], reason: diagnose(tk) });
   });
 
-  // ---------- 결과 행 (선생님마다 한 줄, 3차는 두 줄) ----------
+  // ---------- 결과 행 (지도 하나에 한 줄, 3차는 위원마다 따로) ----------
   const rows = [];
   tasks.forEach((tk) => {
     if (tk.day === undefined) return;
-    tk.teachers.forEach((t, k) => rows.push({
+    tk.teachers.forEach((t) => rows.push({
       studentNo: tk.student.id, studentName: tk.student.name, teacher: t,
       date: dayToStr(tk.day), round: tk.round,
       dayType: isWeekend(tk.day) ? "주말" : "평일",
       start: minToStr(tk.s), end: minToStr(tk.e), minutes: tk.e - tk.s,
-      role: tk.round === "3차" ? (k === 0 ? "1위원" : "2위원") : ""
+      role: tk.role || ""
     }));
   });
   rows.sort(rowOrder);

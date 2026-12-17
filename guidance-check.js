@@ -21,8 +21,8 @@ function allowed(date, start, end) {
 export const ROUND_MIN = { "1차": 60, "2차": 30, "3차": 30 };
 export const CHECK_LABELS = {
   teacherOverlap: "교사 시간 중복", studentOverlap: "학생 시간 중복", unavailable: "교사 불가시간 위반",
-  pairMismatch: "3차 두 교사 시간 불일치", badDuration: "잘못된 지도시간", dayTypeMismatch: "평일/주말 불일치",
-  sourceMismatch: "원본 담당교사 불일치", excludedDay: "운영 제외일 배정", orderViolation: "1·2·3차 순서 어긋남",
+  duplicate: "같은 지도 두 번 배정", badDuration: "잘못된 지도시간", dayTypeMismatch: "평일/주말 불일치",
+  sourceMismatch: "원본 담당교사 불일치", excludedDay: "운영 제외일 배정",
   outOfRange: "지도기간·면접일 밖", crossOverlap: "제시문·MMI·논술 일지와 시간 겹침"
 };
 
@@ -81,25 +81,12 @@ export function checkRows(rows, ctx) {
       const a = l[i], b = l[j];
       if (!(mins(a.start) < mins(b.end) && mins(a.end) > mins(b.start))) continue;
       if (a.teacher === b.teacher) bad("teacherOverlap", `${who(a)} ↔ ${who(b)}`);
-      if (a.studentNo === b.studentNo) {
-        const partner = a.round === "3차" && b.round === "3차" && a.start === b.start && a.end === b.end && a.teacher !== b.teacher;
-        if (!partner) bad("studentOverlap", `${who(a)} ↔ ${who(b)}`);
-      }
+      if (a.studentNo === b.studentNo) bad("studentOverlap", `${who(a)} ↔ ${who(b)}`);   // 3차 두 위원도 따로 진행 (2026-12-17)
     }
   });
-  // 3차: 학생마다 1위원·2위원 두 줄이 같은 날짜·시각
-  const g = {};
-  rows.filter((r) => r.round === "3차").forEach((r) => (g[r.studentNo] ||= []).push(r));
-  Object.entries(g).forEach(([no, l]) => {
-    if (l.length !== 2 || l[0].date !== l[1].date || l[0].start !== l[1].start || l[0].end !== l[1].end || l[0].role === l[1].role) bad("pairMismatch", `${no}: ${l.map(who).join(" / ")}`);
-  });
-  // 순서 1차 → 2차 → 3차
-  const at = {};
-  rows.forEach((r) => { (at[r.studentNo] ||= {})[r.round] = r.date + " " + r.start; });
-  Object.entries(at).forEach(([no, o]) => {
-    const seq = ["1차", "2차", "3차"].filter((k) => o[k]);
-    for (let i = 1; i < seq.length; i++) if (o[seq[i]] < o[seq[i - 1]]) bad("orderViolation", `${no}: ${seq.map((k) => k + " " + o[k]).join(" → ")}`);
-  });
+  // 학생마다 차수·위원별로 한 번씩 (차수 순서는 보지 않음, 2026-12-17)
+  const seen = {};
+  rows.forEach((r) => { const k = `${r.studentNo}|${r.round}|${r.role || ""}`; if (seen[k]) bad("duplicate", `${who(seen[k])} / ${who(r)}`); else seen[k] = r; });
   return { counts, details, total: Object.values(counts).reduce((a, b) => a + b, 0) };
 }
 

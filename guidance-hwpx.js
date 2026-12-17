@@ -63,12 +63,14 @@ function dateText(s) {
   const [y, m, d] = s.split("-").map(Number);
   return `${y}. ${m}. ${d}. (${WEEK[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]})`;
 }
+/** 글을 저장하는 칸 이름: 3차는 위원마다 따로 ('3차' = 1위원, '3차-2' = 2위원) */
+export const noteKey = (r) => (r.round === "3차" && r.role === "2위원" ? "3차-2" : r.round);
 export const ROUND_HEAD = { "1차": "1차 학생부 분석 지도 (60분)", "2차": "2차 모의면접 (30분)", "3차": "3차 실전 모의면접 (30분)" };
 
 /**
  * teacher: 선생님 이름, pages: [{date,start,end,items:[row]}]
  * info(studentNo) → { univ:'대학 학과, …', type:'학생부 기반 …' }
- * note(studentNo, round) → '면접 내용 및 피드백' 글 (줄바꿈 가능)
+ * note(studentNo, noteKey) → '면접 내용 및 피드백' 글 (줄바꿈 가능)
  * → { files:{경로:글자}, pages:n }
  */
 // ---------- 지도교사 서명 그림 (2026-12-02) ----------
@@ -129,7 +131,7 @@ export function fitStyles(header, cp0, pp0) {
 export function fillSection(t, teacher, pages, info, note, signSize = null) {
   const side = (r) => r ? {
     no: r.studentNo, name: r.studentName || "", univ: info(r.studentNo).univ || "", type: info(r.studentNo).type || "",
-    body: [`[${ROUND_HEAD[r.round]}${r.role ? " · " + r.role : ""}]`, ...String(note(r.studentNo, r.round) || "").split(/\n+/).map((x) => x.trim()).filter(Boolean)]
+    body: [`[${ROUND_HEAD[r.round]}${r.role ? " · " + r.role : ""}]`, ...String(note(r.studentNo, noteKey(r)) || "").split(/\n+/).map((x) => x.trim()).filter(Boolean)]
   } : { no: "", name: "", univ: "", type: "", body: [] };
   return fillPages(t, teacher, pages, (pg) => {
     const L = side(pg.items[0]), R = side(pg.items[1]);

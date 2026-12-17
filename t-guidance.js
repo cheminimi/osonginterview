@@ -12,7 +12,7 @@ import {
 import { S, register, switchTab, myName, openModal, closeModal } from "./t-core.js";
 import { run as runEngine, rowOrder } from "./guidance-engine.js";
 import { checkRows, targets, actuals, weekly, pagesOf, CHECK_LABELS, dayLabel } from "./guidance-check.js";
-import { loadTemplate, buildHwpx, zipStore, ROUND_HEAD } from "./guidance-hwpx.js";
+import { loadTemplate, buildHwpx, zipStore, ROUND_HEAD, noteKey } from "./guidance-hwpx.js";
 import { loadPmAdmin, pmHtml, bindPm, pmGroups, pmBusy, pmPlanHtml, downloadPm } from "./t-guidance-pm.js";
 import { mountCal, cleanDays, countOf, rangesOf, toUnavailRows, dayLab, end30 } from "./guidance-cal.js";
 
@@ -21,7 +21,6 @@ export const DEFAULT_CFG = {
   excluded: ["2026-09-24", "2026-09-25", "2026-09-26", "2026-10-05", "2026-10-09", "2026-11-19"],
   weeklyMax: 3, dailyMax: 2, prepDays: 14, prepDaysSpecial: 21, early: {}, collecting: true
 };
-const ROUNDS = ["1차", "2차", "3차"];
 const okName = (x) => !!x && x !== "미정" && x !== "-";
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 export const fmtMs = (ms) => { if (!ms) return "-"; const d = new Date(ms); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
@@ -181,7 +180,7 @@ function drawMine() {
   });
 }
 // 입력을 막아도, 생기부 배정표에 없고 아직 일지를 받은 적 없는 선생님(나중에 더해진 선생님)은 불가시간을 넣을 수 있다 (2026-12-17)
-const inMain = (n) => !S.students.length || S.students.some((s) => { const a = s.assign || {}; return !gdSkip(s) && [a.s1, a.s2, a.s3a, a.s3b].includes(n); });
+const inMain = (n) => !S.students.length || S.students.some((s) => { const a = s.assign || {}; return !gdSkip(s, G.cfg) && [a.s1, a.s2, a.s3a, a.s3b].includes(n); });
 const isLocked = () => !G.cfg.collecting && !S.ctx.isAdmin && (!!G.plan || inMain(whoAmI()?.name));
 function bindWho() {
   $("#gdWho", root)?.addEventListener("change", (e) => {
@@ -201,7 +200,7 @@ function planHtml(me) {
     <div class="gd-row"><button type="button" class="btn-primary" id="gdDown" ${G.sign?.sign ? "" : "disabled"}>지도 일지 내려받기 (한글 hwpx)</button>
       ${G.sign?.sign ? '<span class="muted">모든 장에 내 서명이 들어가요.</span>' : '<span class="gd-warn" id="gdNeedSign">위 \'내 서명\'을 먼저 넣어 주세요. 서명을 넣어야 내려받을 수 있어요.</span>'}</div>
     <ul class="gd-list">${rows.map((r) => `<li class="${r.date < t ? "gd-past" : ""}"><span class="w">${esc(dayLabel(r.date))} ${esc(r.start)}~${esc(r.end)}</span>
-      <span>${esc(r.round)}${r.role ? " " + esc(r.role) : ""}</span><span class="m">${esc(r.studentNo)} ${esc(r.studentName || "")}${r.partner ? ` · 함께: ${esc(r.partner)}` : ""}</span></li>`).join("")}</ul></div>`;
+      <span>${esc(r.round)}${r.role ? " " + esc(r.role) : ""}</span><span class="m">${esc(r.studentNo)} ${esc(r.studentName || "")}</span></li>`).join("")}</ul></div>`;
 }
 
 function unavailHtml() {
@@ -366,14 +365,21 @@ export function firstInterviewOf(st) {
   if (ds.length) return ds[0];
   return (st.universities || []).some((u) => u.date) ? "" : String(st.firstInterview || "").slice(0, 10);
 }
+// 배정 기준 면접일 (2026-12-17 사용자): 지도기간은 계획서대로 시작일부터만 쓴다 → 시작일까지 이미 본 면접은 건너뛰고 그다음 면접 전날까지. 다음 면접이 없으면 '' + past (지도기간 안 되도록 이른 날)
+export function targetInterview(st, start) {
+  const f = firstInterviewOf(st); if (!f || !start || f > start) return { date: f, past: false };
+  const ds = (st.universities || []).filter((u) => u.date && !announceFailed(u)).map((u) => String(u.date).slice(0, 10)).filter((d) => d > start).sort();
+  return { date: ds[0] || "", past: !ds.length };
+}
 // 지도 일지에서 빼는 학번: 테스트 학생 (2026-12-14 사용자) — 배정·원본 배정량·면접일 없는 학생 안내·선생님 목록 모두에서 뺀다
 export const GD_SKIP = ["3000"];
-export const gdSkip = (s) => GD_SKIP.includes(String(s?.studentNo ?? s?.id ?? ""));
+// + 관리 ⑩ 설정 '지도 일지에서 뺄 학생' (cfg.skip, 2026-12-17: 운영 계획에 없는 학생) — 생기부 기반 면접 일지에만. 앱의 다른 화면은 그대로
+export const gdSkip = (s, cfg) => { const no = String(s?.studentNo ?? s?.id ?? ""); return GD_SKIP.includes(no) || (cfg?.skip || []).includes(no); };
 export function engineStudents(students, cfg) {
-  return students.filter((s) => !gdSkip(s)).map((s, i) => {
-    const a = s.assign || {};
-    return { id: String(s.studentNo), name: s.name || "", interview: /^\d{4}-\d{2}-\d{2}$/.test(firstInterviewOf(s)) ? firstInterviewOf(s) : "",
-      priority: s.priority || "", special: s.special || "", early: cfg.early?.[s.studentNo] || "",
+  return students.filter((s) => !gdSkip(s, cfg)).map((s, i) => {
+    const a = s.assign || {}, early = cfg.early?.[s.studentNo] || "", iv = early ? { date: firstInterviewOf(s), past: false } : targetInterview(s, cfg.periodStart);
+    return { id: String(s.studentNo), name: s.name || "", interview: /^\d{4}-\d{2}-\d{2}$/.test(iv.date) ? iv.date : "", past: iv.past,
+      priority: s.priority || "", special: s.special || "", early,
       t1: a.s1 || "", t2: a.s2 || "", t3a: a.s3a || "", t3b: a.s3b || "", order: i };
   });
 }
@@ -407,7 +413,7 @@ export const staffOf = (id) => S.staff.find((t) => t.id === id)?.name || "";
 // 생기부 배정표 + 제시문·MMI·논술 명단에 나오는 선생님 + 불가시간을 넣은 선생님 (2026-12-17: 배정표에 없는 선생님이 빠져 안 보이던 것)
 function teacherList() {
   const names = new Set();
-  S.students.filter((s) => !gdSkip(s)).forEach((s) => { const a = s.assign || {}; [a.s1, a.s2, a.s3a, a.s3b].forEach((n) => okName(n) && names.add(n)); });
+  S.students.filter((s) => !gdSkip(s, A.cfg)).forEach((s) => { const a = s.assign || {}; [a.s1, a.s2, a.s3a, a.s3b].forEach((n) => okName(n) && names.add(n)); });
   pmGroups().forEach((g) => g.teachers.forEach((t) => names.add(t.name)));
   A.un.forEach((u) => names.add(staffOf(u.id) || u.staffName));
   Object.keys(A.subs).forEach((id) => staffOf(id) && names.add(staffOf(id)));
@@ -442,7 +448,7 @@ export function drawAdmin() {
     ${A.view === "pm" ? pmHtml() : `${settingsHtml(cfg)}
     ${targetHtml()}
     <div class="card"><h3>4. 시간 배정</h3>
-      <p class="gd-lead muted">담당교사는 그대로 두고, 불가시간·운영 제외일을 피해 허용 시간대 안에서 무작위로 배정해요. 같은 선생님의 30분 지도는 되도록 이어 붙여 지도 일지 한 장(1시간)에 두 명이 들어가게 해요.</p>
+      <p class="gd-lead muted">담당교사는 그대로 두고, 1·2·3차 순서 없이 (3차 두 위원도 따로) 불가시간·운영 제외일을 피해 허용 시간대 안에서 무작위로 배정해요. 같은 선생님의 30분 지도는 되도록 이어 붙여 지도 일지 한 장(1시간)에 두 명이 들어가게 해요.</p>
       <div class="gd-row"><button type="button" class="btn-primary" id="gdRun">${A.run ? "다시 배정 (새 무작위)" : "시간 배정"}</button>
       ${doneN < ts.length ? `<span class="gd-warn">아직 입력 완료하지 않은 선생님이 ${ts.length - doneN}명 있어요.</span>` : ""}</div>
       <div id="gdRunOut">${A.run ? runHtml() : ""}</div></div>`}
@@ -462,19 +468,22 @@ function settingsHtml(cfg) {
     <label>제시문·MMI 준비기간(일)<input type="number" min="0" max="60" id="gcPrep2" value="${esc(cfg.prepDaysSpecial)}"></label>
     <label class="wide">운영 제외일 (한 줄에 하나, 2026-10-09 꼴)<textarea id="gcEx">${esc((cfg.excluded || []).join("\n"))}</textarea></label>
     <label class="wide">학생별 '면접 전 담임 1회' 기준일 (한 줄에 '학번 날짜', 예: 3107 2026-09-16) — 1차는 그 날짜 전에, 2·3차는 그 날짜 뒤에 배정<textarea id="gcEarly">${esc(early)}</textarea></label>
+    <label class="wide">지도 일지에서 뺄 학생 학번 (띄어쓰기나 줄로 나눔) — 생기부 기반 면접 일지에만 빠져요<textarea id="gcSkip">${esc((cfg.skip || []).join(" "))}</textarea></label>
     <div class="wide"><button type="button" class="btn-primary" id="gcSave">설정 저장</button></div></div></div>`;
 }
 function targetHtml() {
   const tg = targets(engineStudents(S.students, A.cfg));
   const names = Object.keys(tg).sort((a, b) => a.localeCompare(b, "ko"));
   const sum = names.reduce((s, n) => { ["r1", "r2", "r3a", "r3b", "r3", "min"].forEach((k) => s[k] += tg[n][k]); return s; }, { r1: 0, r2: 0, r3a: 0, r3b: 0, r3: 0, min: 0 });
-  const noDate = engineStudents(S.students, A.cfg).filter((s) => !s.interview && (okName(s.t1) || okName(s.t2)));
+  const noDate = engineStudents(S.students, A.cfg).filter((s) => !s.interview && !s.past && (okName(s.t1) || okName(s.t2)));
+  const past = engineStudents(S.students, A.cfg).filter((s) => s.past && (okName(s.t1) || okName(s.t2)));
   return `<div class="card"><h3>3. 원본 배정량 (학생 담당 배정에서 다시 셈)</h3>
     <div class="table-wrap"><table><thead><tr><th>선생님</th><th class="n">1차(60분)</th><th class="n">2차</th><th class="n">3차 1위원</th><th class="n">3차 2위원</th><th class="n">3차 총</th><th class="n">총 분</th></tr></thead><tbody>
     ${names.map((n) => { const x = tg[n]; return `<tr><td>${esc(n)}</td><td class="n">${x.r1}</td><td class="n">${x.r2}</td><td class="n">${x.r3a}</td><td class="n">${x.r3b}</td><td class="n">${x.r3}</td><td class="n">${x.min.toLocaleString()}</td></tr>`; }).join("")}
     <tr><td><b>합계</b></td><td class="n"><b>${sum.r1}</b></td><td class="n"><b>${sum.r2}</b></td><td class="n"><b>${sum.r3a}</b></td><td class="n"><b>${sum.r3b}</b></td><td class="n"><b>${sum.r3}</b></td><td class="n"><b>${sum.min.toLocaleString()}</b></td></tr></tbody></table></div>
     <p class="muted">운영 계획서 표(1차 92 · 2차 90 · 3차 1위원 90 · 2위원 90 · 총 13,620분)와 다르면 학생 담당 배정(시트 동기화)을 먼저 확인해 주세요.</p>
-    ${noDate.length ? `<p class="gd-warn">면접일이 없는 학생 ${noDate.length}명: ${noDate.slice(0, 12).map((s) => esc(s.id)).join(", ")}${noDate.length > 12 ? " …" : ""} — 지도기간 끝까지 아무 날에나 배정돼요.</p>` : ""}</div>`;
+    ${noDate.length ? `<p class="gd-warn">면접일이 없는 학생 ${noDate.length}명: ${noDate.slice(0, 12).map((s) => esc(s.id)).join(", ")}${noDate.length > 12 ? " …" : ""} — 지도기간 끝까지 아무 날에나 배정돼요.</p>` : ""}
+    ${past.length ? `<p class="gd-warn" id="gdPast">지도기간 전에 면접이 모두 끝난 학생 ${past.length}명: ${past.map((s) => esc(s.id)).join(", ")} — 면접일보다 늦은 날짜로 배정돼요. 서류에서 빼려면 '지도 일지에서 뺄 학생'에 넣어 주세요.</p>` : ""}</div>`;
 }
 
 function bindAdmin() {
@@ -514,8 +523,10 @@ async function saveSettings() {
     if (!m) return toast(`'학번 날짜' 꼴이 아니에요: ${line}`, "error");
     early[m[1]] = m[2];
   }
+  const skip = [...new Set(v("#gcSkip").split(/[\s,]+/).filter(Boolean))], noSt = skip.filter((n) => !S.students.some((s) => String(s.studentNo) === n));
+  if (noSt.length) return toast(`앱에 없는 학번이에요: ${noSt.join(", ")}`, "error");
   const data = { periodStart: v("#gcP0"), periodEnd: v("#gcP1"), earlyStart: v("#gcE0"), weeklyMax: Number(v("#gcW")) || 3, dailyMax: Number(v("#gcD")) || 2,
-    prepDays: Number(v("#gcPrep")) || 0, prepDaysSpecial: Number(v("#gcPrep2")) || 0, excluded: [...new Set(ex)].sort(), early };
+    prepDays: Number(v("#gcPrep")) || 0, prepDaysSpecial: Number(v("#gcPrep2")) || 0, excluded: [...new Set(ex)].sort(), early, skip };
   if (!data.periodStart || !data.periodEnd || data.periodEnd < data.periodStart) return toast("지도기간을 확인해 주세요.", "error");
   try { const next = { ...A.cfg, ...data }; await setDoc(doc(db, "config", "guidance"), next); A.cfg = next; toast("설정을 저장했어요."); drawAdmin(); }
   catch (e) { showError(e, "설정 저장"); }
@@ -536,7 +547,7 @@ async function doRun() {
     const id = doc(collection(db, "guidanceRuns")).id;   // 자동 ID (같은 초에 두 번 눌러도 안 겹침)
     const submitted = Object.values(A.subs).filter((s) => s.done).length;
     const run = { createdAtMs: Date.now(), by: myName() || S.ctx.user.email || "", seed, status: "draft", ms: Math.round(performance.now() - t0),
-      cfg: { periodStart: A.cfg.periodStart, periodEnd: A.cfg.periodEnd, earlyStart: A.cfg.earlyStart, excluded: A.cfg.excluded, early: A.cfg.early || {}, weeklyMax: A.cfg.weeklyMax, dailyMax: A.cfg.dailyMax, prepDays: A.cfg.prepDays, prepDaysSpecial: A.cfg.prepDaysSpecial },
+      cfg: { periodStart: A.cfg.periodStart, periodEnd: A.cfg.periodEnd, earlyStart: A.cfg.earlyStart, excluded: A.cfg.excluded, early: A.cfg.early || {}, skip: A.cfg.skip || [], weeklyMax: A.cfg.weeklyMax, dailyMax: A.cfg.dailyMax, prepDays: A.cfg.prepDays, prepDaysSpecial: A.cfg.prepDaysSpecial },
       summary: { students: ctx.students.length, unavail: ctx.unavail.length, submitted }, rows: res.rows, unassigned: res.unassigned, counts: ck.counts };
     await setDoc(doc(db, "guidanceRuns", id), run);
     await setDoc(doc(db, "config", "guidance"), { lastRunId: id }, { merge: true });
@@ -570,7 +581,7 @@ function runHtml() {
       <td><button type="button" class="btn-sm" data-gdhw="${esc(n)}">hwpx</button></td></tr>`; }).join("")}</tbody></table></div>
     <div class="gd-row" style="margin-top:8px"><button type="button" id="gdCsv">전체 일정 CSV</button><button type="button" id="gdAll">선생님 전원 지도 일지 (zip)</button><span class="muted">서명을 넣은 선생님은 서명이 들어가요 (1. 제출 현황의 '서명' 칸).</span></div>
     <h4>5. 면접 내용 및 피드백 (AI 작성)</h4>
-    <p class="muted">생기부 기반 면접 내용만 써요 (제시문·MMI 는 따로). 학생마다 지원 대학·전형과 학생부(있으면)를 보고 1·2·3차 글을 따로 만들어요. Claude Sonnet 5.5 · 학생 한 명에 약 100~200원, 92명이면 약 1만~2만 원 (추정 · 관리 ⑤ AI 사용 비용에 '지도 일지'로 쌓여요). 이름·학번은 보내지 않아요.</p>
+    <p class="muted">생기부 기반 면접 내용만 써요 (제시문·MMI 는 따로). 학생마다 지원 대학·전형과 학생부(있으면)를 보고 1·2·3차 글을 따로 만들어요 (3차는 위원마다 다른 글). Claude Sonnet 5.5 · 학생 한 명에 약 100~200원, 92명이면 약 1만~2만 원 (추정 · 관리 ⑤ AI 사용 비용에 '지도 일지'로 쌓여요). 이름·학번은 보내지 않아요.</p>
     <div class="gd-row"><b>${haveNotes} / ${needNotes.length}명 작성됨</b><button type="button" class="btn-primary" id="gdAi" ${haveNotes === needNotes.length ? "disabled" : ""}>${haveNotes ? "남은 학생 AI 작성" : "AI 내용 작성"}</button><button type="button" id="gdNotes">학생별 글 보기·고치기</button></div>
     ${mixedNos(r.rows).length ? `<div class="gd-row" id="gdMixed" style="margin-top:6px"><span class="gd-warn">제시문·MMI 내용이 섞였을 수 있는 학생 ${mixedNos(r.rows).length}명: ${mixedNos(r.rows).map(esc).join(", ")}</span><button type="button" class="btn-sm" id="gdRedo">이 학생들 글 다시 쓰기</button></div>` : ""}
     <div class="gd-prog" id="gdProg" hidden><b></b></div><div id="gdAiMsg" class="muted"></div>
@@ -614,10 +625,12 @@ async function downloadAll() {
 }
 
 // ---------- AI 내용 ----------
+const NOTE_KEYS = ["1차", "2차", "3차", "3차-2"];
+const noteHead = (k) => ROUND_HEAD[k.slice(0, 2)] + (k === "3차" ? " · 1위원" : k === "3차-2" ? " · 2위원" : "");
 function notesNeeded(rows) {
   const by = {};
-  rows.forEach((r) => (by[r.studentNo] ||= new Set()).add(r.round));
-  return Object.entries(by).map(([no, s]) => ({ no, rounds: ROUNDS.filter((x) => s.has(x)) }));
+  rows.forEach((r) => (by[r.studentNo] ||= new Set()).add(noteKey(r)));
+  return Object.entries(by).map(([no, s]) => ({ no, rounds: NOTE_KEYS.filter((x) => s.has(x)) }));
 }
 // 예전 글(v 1)인데 제시문·MMI 와 관련된 학생이거나, 글에 제시문·MMI 가 나오는 학생 → 다시 쓸 대상
 function mixedNos(rows) {
@@ -641,7 +654,7 @@ async function runAi(redo = null) {
     const r = await aiCall(S.ctx.user, "gjournal", { students }, 360000);
     const why = (e) => e === "no_credit" ? "AI 크레딧 부족" : e;   // (2026-11-20)
     if (!r?.ok) { fail.push(...batch.map((x) => `${x.no}(${why(r?.error) || "실패"})`)); return; }
-    if (redo && !(r.v >= 2)) { fail.push(...batch.map((x) => `${x.no}(booth-ai 새 버전 배포 필요)`)); return; }   // 예전 서버는 제시문 글을 또 씀
+    if (!(r.v >= 3)) { fail.push(...batch.map((x) => `${x.no}(booth-ai 새 버전 배포 필요)`)); return; }   // 예전 서버는 3차 2위원 글을 안 쓰고 차수 순서를 넣어 씀
     for (const x of batch) {
       const got = r.results?.[x.no];
       if (!got || got.error) { fail.push(`${x.no}(${why(got?.error) || "없음"})`); continue; }
@@ -664,7 +677,7 @@ function notesModal() {
   const draw = () => {
     const no = $("#gnPick", body).value, x = need.find((y) => y.no === no), info = studentInfo(S.students.find((s) => s.studentNo === no));
     $("#gnBody", body).innerHTML = `<p class="muted">${esc(info.univ || "지원 대학 정보 없음")} · ${esc(info.type || "")}</p>
-      ${x.rounds.map((rd) => `<label style="display:grid;gap:4px;margin-bottom:10px"><b>${esc(ROUND_HEAD[rd])}</b><textarea data-rd="${rd}" rows="7">${esc(A.notes[no]?.[rd] || "")}</textarea></label>`).join("")}
+      ${x.rounds.map((rd) => `<label style="display:grid;gap:4px;margin-bottom:10px"><b>${esc(noteHead(rd))}</b><textarea data-rd="${rd}" rows="7">${esc(A.notes[no]?.[rd] || "")}</textarea></label>`).join("")}
       <button type="button" class="btn-primary" id="gnSave">저장</button> <span class="muted">저장한 뒤 [다시 공개]를 눌러야 선생님 지도 일지에 반영돼요.</span>`;
     $("#gnSave", body).onclick = async () => {
       const r = { ...(A.notes[no] || {}) };
@@ -685,10 +698,9 @@ export function planDocs(rows, staff, info, notes) {
     const st = staff.find((t) => t.name === name);
     if (!st) { missing.push(name); return; }
     const nos = [...new Set(list.map((r) => r.studentNo))];
-    const partner = (r) => r.round === "3차" ? (rows.find((x) => x.studentNo === r.studentNo && x.round === "3차" && x.teacher !== r.teacher)?.teacher || "") : "";
     out.push({ id: st.id, data: {
       staffId: st.id, staffName: name,
-      rows: list.slice().sort(rowOrder).map((r) => ({ date: r.date, start: r.start, end: r.end, minutes: r.minutes, round: r.round, role: r.role || "", dayType: r.dayType, studentNo: r.studentNo, studentName: r.studentName || "", partner: partner(r) })),
+      rows: list.slice().sort(rowOrder).map((r) => ({ date: r.date, start: r.start, end: r.end, minutes: r.minutes, round: r.round, role: r.role || "", dayType: r.dayType, studentNo: r.studentNo, studentName: r.studentName || "" })),
       students: Object.fromEntries(nos.map((no) => [no, info(no)])),
       notes: Object.fromEntries(nos.map((no) => [no, notes[no] || {}]))
     } });

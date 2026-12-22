@@ -28,7 +28,7 @@ export const CHECK_LABELS = {
 
 /**
  * rows: [{ studentNo, teacher, date, start, end, minutes, round, role, dayType }]
- * ctx: { students:[{id, interview, early, t1,t2,t3a,t3b}], unavail:[{teacher,from,to,start,end}], config:{periodStart,periodEnd,earlyStart,excluded} }
+ * ctx: { students:[{id, interview, until(마지막 면접일), early, t1,t2,t3a,t3b}], unavail:[{teacher,from,to,start,end}], config:{periodStart,periodEnd,earlyStart,excluded} }
  * → { counts:{…}, details:{kind:[문장…]} }
  */
 export function checkRows(rows, ctx) {
@@ -59,18 +59,19 @@ export function checkRows(rows, ctx) {
     const st = stBy[String(r.studentNo)];
     const want = !st ? null : r.round === "1차" ? st.t1 : r.round === "2차" ? st.t2 : r.role === "1위원" ? st.t3a : r.role === "2위원" ? st.t3b : null;
     if (!st || want !== r.teacher) bad("sourceMismatch", `${who(r)} (원본: ${want || "없음"})`);
-    // 기간: 지도기간 안 (면접 전 1회 예외는 earlyStart 부터), 면접일 전날까지
+    // 기간: 지도기간 안 (면접 전 1회 예외는 earlyStart 부터), 마지막 면접 전날까지 (2026-12-22)
     if (st) {
+      const last = st.until || st.interview;
       const early = st.early && r.round === "1차";
       const lo = early ? (cfg.earlyStart || cfg.periodStart) : cfg.periodStart;
       // 면접 전 1회 학생의 2·3차: 기준일 다음 날(또는 지도기간 시작)보다 뒤에 있는 면접이면 그 전날까지, 아니면 기간 끝까지 (엔진과 같은 뜻)
       const lo2 = st.early ? [cfg.periodStart, nextDay(st.early)].sort()[1] : "";
-      const hiIv = st.early && r.round !== "1차" ? (st.interview && st.interview > lo2 ? st.interview : null) : st.interview;
+      const hiIv = st.early && r.round !== "1차" ? (last && last > lo2 ? last : null) : last;
       let out = (lo && r.date < lo) || (cfg.periodEnd && r.date > cfg.periodEnd);
       if (early && r.date >= st.early) out = true;
       if (st.early && r.round !== "1차" && r.date <= st.early) out = true;
       if (hiIv && r.date >= hiIv) out = true;
-      if (out) bad("outOfRange", `${who(r)} (면접일 ${st.interview || "없음"})`);
+      if (out) bad("outOfRange", `${who(r)} (마지막 면접 ${last || "없음"})`);
     }
   });
   // 겹침: 같은 날끼리만

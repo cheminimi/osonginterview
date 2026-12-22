@@ -50,12 +50,13 @@ const validT = (x) => !!x && x !== "미정" && x !== "-";
  *   config:   { periodStart, periodEnd, earlyStart, excluded:[], weeklyMax, dailyMax, prepDays, prepDaysSpecial, seed, improvePasses? }
  * }
  * busy: [{ teacher, date, start, end, students:[학번] }] — 제시문·MMI·논술 일지에서 이미 쓴 시간 (교사·학생 모두 피함, 2026-12-17)
- * 면접일 전날까지·같은 학생이 같은 시각에 두 지도를 받지 않는 것은 그대로
+ * until: 마지막 면접일 — 그 전날까지 배정 (2026-12-22 사용자: 첫 면접이 아니라 면접이 모두 끝나기 전까지). 없으면 interview. 되도록 첫 면접(interview) 전에 넣는다
+ * 같은 학생이 같은 시각에 두 지도를 받지 않는 것은 그대로
  * early: 그 날짜 '전'에 담임 1차 1회 (원본 비고 '9/16 전 담임 1회'). 2·3차는 그 날짜 '뒤'
  */
 export function run(input) {
   const cfg = { weeklyMax: 3, dailyMax: 2, prepDays: 14, prepDaysSpecial: 21, ...input.config };
-  const W = { weekOver: 25, dayOver: 20, prep: 1, weekend: 8, late: 0.5, pair: 30, rand: 6, ...(cfg.weights || {}) };
+  const W = { weekOver: 25, dayOver: 20, prep: 1, weekend: 8, late: 0.5, pair: 30, rand: 6, afterFirst: 80, ...(cfg.weights || {}) };
   const rand = rng(cfg.seed || 1);
   const P0 = toDayNum(cfg.periodStart), P1 = toDayNum(cfg.periodEnd);
   const E0 = toDayNum(cfg.earlyStart) ?? P0;
@@ -119,6 +120,7 @@ export function run(input) {
   const tasks = [], badSource = [];
   students.forEach((st) => {
     const iv = toDayNum(st.interview);
+    const end = toDayNum(st.until) ?? iv;                 // 마지막 면접일
     const early = toDayNum(st.early);
     const prep = /제시문|MMI/.test(st.special || "") ? cfg.prepDaysSpecial : cfg.prepDays;
     const list = [];
@@ -133,10 +135,10 @@ export function run(input) {
       if (early != null && tk.round === "1차") {            // 면접 전 담임 1회
         Object.assign(tk, { lo: E0, hi: early - 1, prepStart: E0, rule: "면접 전 담임 1회" });
       } else if (early != null) {                           // 첫 면접 이후 후속 지도
-        const lo = Math.max(P0, early + 1);   // 다음 면접 전날까지 (면접일이 그보다 앞이면 = 이미 본 첫 면접 → 기간 끝까지)
-        Object.assign(tk, { lo, hi: iv != null && iv - 1 >= lo ? Math.min(P1, iv - 1) : P1, prepStart: lo, lateFrom: lo, rule: "첫 면접 이후" });
+        const lo = Math.max(P0, early + 1);   // 마지막 면접 전날까지 (그 면접이 lo 보다 앞이면 = 이미 본 첫 면접 → 기간 끝까지)
+        Object.assign(tk, { lo, hi: end != null && end - 1 >= lo ? Math.min(P1, end - 1) : P1, prepStart: lo, lateFrom: lo, rule: "첫 면접 이후" });
       } else {
-        Object.assign(tk, { lo: P0, hi: iv != null ? Math.min(P1, iv - 1) : P1, prepStart: iv != null ? Math.max(P0, iv - prep) : P0, rule: "" }, st.past ? { lateFrom: P0 } : {});   // past: 면접이 지도기간 전에 끝난 학생 → 되도록 이른 날
+        Object.assign(tk, { lo: P0, hi: end != null ? Math.min(P1, end - 1) : P1, first: iv, prepStart: iv != null ? Math.max(P0, iv - prep) : P0, rule: "" }, st.past ? { lateFrom: P0 } : {});   // past: 면접이 지도기간 전에 끝난 학생 → 되도록 이른 날
       }
       tasks.push(tk);
     });
@@ -176,6 +178,7 @@ export function run(input) {
     });
     if (d < tk.prepStart) c += W.prep * (tk.prepStart - d);             // 준비기간(D-14/21)보다 이르면
     if (tk.lateFrom !== undefined) c += W.late * (d - tk.lateFrom);
+    if (tk.first != null && d >= tk.first) c += W.afterFirst;           // 첫 면접 뒤는 다른 자리가 없을 때만
     if (isWeekend(d)) c += W.weekend;                                   // 평일 방과후 우선
     if (busyS[tk.sid]?.[d]?.length) c += 40;                            // 같은 날 두 번 지도 지양
     return c + rand() * W.rand;                                         // 같은 조건이면 무작위

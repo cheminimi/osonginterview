@@ -398,7 +398,12 @@ export function firstInterviewOf(st) {
   if (ds.length) return ds[0];
   return (st.universities || []).some((u) => u.date) ? "" : String(st.firstInterview || "").slice(0, 10);
 }
-// 배정 기준 면접일 (2026-12-17 사용자): 지도기간은 계획서대로 시작일부터만 쓴다 → 시작일까지 이미 본 면접은 건너뛰고 그다음 면접 전날까지. 다음 면접이 없으면 '' + past (지도기간 안 되도록 이른 날)
+// 마지막 면접일 (1차 불합격 뺌) — 지도는 이 날 전날까지 (2026-12-22 사용자). 대학별 면접일이 없으면 최초 면접일
+export function lastInterviewOf(st) {
+  const ds = (st.universities || []).filter((u) => u.date && !announceFailed(u)).map((u) => String(u.date).slice(0, 10)).sort();
+  return ds.length ? ds[ds.length - 1] : firstInterviewOf(st);
+}
+// 먼저 맞출 면접일 (2026-12-17 사용자): 지도기간은 계획서대로 시작일부터만 쓴다 → 시작일까지 이미 본 면접은 건너뛰고 그다음 면접. 다음 면접이 없으면 '' + past (지도기간 안 되도록 이른 날)
 export function targetInterview(st, start) {
   const f = firstInterviewOf(st); if (!f || !start || f > start) return { date: f, past: false };
   const ds = (st.universities || []).filter((u) => u.date && !announceFailed(u)).map((u) => String(u.date).slice(0, 10)).filter((d) => d > start).sort();
@@ -411,7 +416,8 @@ export const gdSkip = (s, cfg) => { const no = String(s?.studentNo ?? s?.id ?? "
 export function engineStudents(students, cfg) {
   return students.filter((s) => !gdSkip(s, cfg)).map((s, i) => {
     const a = s.assign || {}, early = cfg.early?.[s.studentNo] || "", iv = early ? { date: firstInterviewOf(s), past: false } : targetInterview(s, cfg.periodStart);
-    return { id: String(s.studentNo), name: s.name || "", interview: /^\d{4}-\d{2}-\d{2}$/.test(iv.date) ? iv.date : "", past: iv.past,
+    const ymd = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(d) ? d : "");
+    return { id: String(s.studentNo), name: s.name || "", interview: ymd(iv.date), until: iv.past ? "" : ymd(lastInterviewOf(s)), past: iv.past,
       priority: s.priority || "", special: s.special || "", early,
       t1: a.s1 || "", t2: a.s2 || "", t3a: a.s3a || "", t3b: a.s3b || "", order: i };
   });
@@ -498,7 +504,7 @@ export function drawAdmin() {
 
 function settingsHtml(cfg) {
   const early = Object.entries(cfg.early || {}).map(([k, v]) => `${k} ${v}`).join("\n");
-  return `<div class="card"><h3>2. 설정</h3><div class="gd-f">
+  return `<div class="card"><h3>2. 설정</h3><p class="muted" style="margin:0 0 8px">지도는 학생의 마지막 면접 전날까지 배정돼요. 되도록 첫 면접 전에 넣고, 자리가 없을 때만 그 뒤로 가요. (1차 불합격한 대학은 빼고 봐요)</p><div class="gd-f">
     <label>지도기간 시작<input type="date" id="gcP0" value="${esc(cfg.periodStart)}"></label>
     <label>지도기간 끝<input type="date" id="gcP1" value="${esc(cfg.periodEnd)}"></label>
     <label>면접 전 1회 시작일<input type="date" id="gcE0" value="${esc(cfg.earlyStart)}"></label>

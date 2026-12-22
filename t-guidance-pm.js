@@ -7,7 +7,7 @@ import { toUnavailRows } from "./guidance-cal.js";
 import { dayLabel } from "./guidance-check.js";
 import { loadPmTemplate, buildPmHwpx, zipStore } from "./guidance-hwpx.js";
 import { parseRoster, teachersOf, runPm, checkPm, PM_CHECK, PM_DEFAULT, ROSTER_HELP, pmTotals, pmActuals, slotOf, pmHead, pmNoteId, pmOrder, seriesOf } from "./guidance-pm.js";
-import { A, drawAdmin, mainRef, saveBlob, signOfName, fmtMs, csvCell, staffOf } from "./t-guidance.js";
+import { A, drawAdmin, loadPubs, mainRef, saveBlob, signOfName, fmtMs, csvCell, staffOf } from "./t-guidance.js";
 
 export const PM_FILE = "제시문·MMI·논술 지도 일지";
 const P = { text: "", groups: [], errors: [], run: null, pub: null };
@@ -221,6 +221,7 @@ async function publish() {
     await setDoc(doc(db, "guidanceRuns", r.id), { status: "published", publishedAtMs: now }, { merge: true });
     await setDoc(doc(db, "config", "guidance"), { pmPublishedRunId: r.id, pmPublishedAtMs: now }, { merge: true });
     A.cfg.pmPublishedRunId = r.id; A.cfg.pmPublishedAtMs = now; P.pub = r;
+    await loadPubs();
     toast("공개했어요. 선생님들이 제시문·MMI·논술 지도 일지를 내려받을 수 있어요.", "ok", 6000); drawAdmin();
   } catch (e) { showError(e, "공개"); }
 }

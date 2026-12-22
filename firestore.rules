@@ -349,11 +349,12 @@ service cloud.firestore {
         && request.resource.data.sign.matches('^data:image/png;base64,[A-Za-z0-9+/=]+$')
         && request.resource.data.updatedAtMs is number;
     }
-    // 입력 완료 표시 (문서 ID = staffId)
+    // 입력 완료 표시 (문서 ID = staffId). ok = 공개된 지도 일지를 보고 '이상 없음' 확인 {atMs, rec, pm} (2026-12-22)
     match /guidanceSubmit/{sid} {
       allow read: if isAdmin() || isStaffSelf(sid);
       allow write: if isAdmin() || (isStaffSelf(sid)
-        && request.resource.data.keys().hasOnly(['done', 'atMs', 'name', 'count']) && request.resource.data.done is bool);
+        && request.resource.data.keys().hasOnly(['done', 'atMs', 'name', 'count', 'ok']) && request.resource.data.done is bool
+        && (!('ok' in request.resource.data) || request.resource.data.ok is map));
     }
     // 공개된 지도 일정·지도 일지 내용 (문서 ID = staffId, 선생님 한 명에 한 문서). 본인·관리자만 읽기, 쓰기는 관리자
     match /guidancePlan/{sid} {

@@ -57,6 +57,19 @@ body.nd .gd-sum span{padding:4px 10px;border-radius:999px;background:var(--soft,
 body.nd .gd-warn{color:#b45309}
 body.nd .gd-bad{color:#b91c1c;font-weight:700}
 body.nd .gd-ok{color:#15803d;font-weight:700}
+body.nd .gd-introhead{display:flex;gap:10px 14px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:8px}
+body.nd .gd-introhead h3{margin:0}
+body.nd .gd-chk{display:inline-flex;gap:9px;align-items:center;padding:9px 16px 9px 11px;border-radius:999px;border:2px solid #2563eb;color:#1d4ed8;background:none;cursor:pointer;font:inherit;font-weight:700}
+body.nd .gd-chk i{flex:none;box-sizing:border-box;width:22px;height:22px;border-radius:50%;border:2px solid currentColor;display:grid;place-items:center;font-style:normal;font-size:13px;line-height:1}
+body.nd .gd-chk.on{border-color:#16a34a;color:#15803d;background:rgba(22,163,74,.07)}
+body.nd .gd-sub table{width:100%;font-size:14px}
+body.nd .gd-sub table th,body.nd .gd-sub table td{padding:8px 6px;white-space:nowrap;vertical-align:middle}
+body.nd .gd-sub table .btn-sm{padding:5px 9px}
+@media (max-width:640px){
+  body.nd .gd-sub table{font-size:12.5px}
+  body.nd .gd-sub table th,body.nd .gd-sub table td{padding:7px 3px;white-space:normal;word-break:keep-all}
+  body.nd .gd-sub table .lt,body.nd .gd-sub .w{display:none}
+}
 body.nd .gd-signview{border:1px solid var(--line);border-radius:12px;background:#fff;padding:10px;margin:8px 0;display:flex;justify-content:center}
 body.nd .gd-signview img{max-width:100%;max-height:120px;display:block}
 body.nd .gd table td.n,body.nd .gd table th.n{text-align:right}
@@ -164,7 +177,7 @@ function drawMine() {
   const pick = !S.ctx.account?.key ? `<div class="card"><label class="gd-row">대신 입력할 선생님
       <select id="gdWho" style="width:auto"><option value="">— 선택 —</option>${S.staff.map((t) => `<option value="${esc(t.id)}" ${me?.id === t.id ? "selected" : ""}>${esc(t.name)}</option>`).join("")}</select></label>
       <p class="muted" style="margin:6px 0 0">관리자 이메일로 로그인했어요. 전체 현황은 앱 관리 → ⑩ 지도 일지에서 봐요.</p></div>` : "";
-  const intro = `<div class="card"><h3>지도 일지</h3>
+  const intro = `<div class="card"><div class="gd-introhead"><h3>지도 일지</h3>${me && planKey(G.plan) ? okHtml() : ""}</div>
     <p class="gd-lead">교사 수당 지급 서류를 위한 지도 시간 배정이에요. <b>생기부 기반 면접</b>과 <b>제시문·MMI·논술</b> 일지는 따로 나와요. <b>실제로 잡는 모의면접 일정과는 따로</b> 운영돼요.</p>
     <p class="gd-lead muted">지도기간 ${esc(dayLabel(cfg.periodStart))} ~ ${esc(dayLabel(cfg.periodEnd))} · 지도는 30분 칸 단위 · 평일 방과후 16:30~18:00 · 야자 19:00~21:30 · 주말 09:00~16:30</p></div>`;
   if (!me) { root.innerHTML = `<div class="gd">${pick}${intro}</div>`; bindWho(); return; }
@@ -173,6 +186,7 @@ function drawMine() {
   bindSign(me);
   bindUnavail(me);
   bindSubmit(me);
+  bindOk(me);
   $("#gdDown", root)?.addEventListener("click", () => downloadMine(me));
   $("#gdPmDown", root)?.addEventListener("click", async (e) => {
     const b = e.currentTarget; b.disabled = true;
@@ -187,6 +201,25 @@ function bindWho() {
     const t = S.staff.find((x) => x.id === e.target.value);
     G.who = t ? { id: t.id, name: t.name } : null;
     loadMine();
+  });
+}
+
+// ---------- 확인 · 이상 없음 (2026-12-22): 선생님이 공개된 지도 일지를 보고 누름 → 관리 ⑩ 제출 현황 '확인' 칸 ----------
+// guidanceSubmit/{staffId}.ok = { atMs, rec, pm } — 어느 공개본을 확인했는지(공개 시각)도 적어, 다시 공개하면 확인이 풀린다
+const planKey = (p) => (p?.rows?.length || p?.pm?.rows?.length ? { rec: p.rows?.length ? p.publishedAtMs || 0 : 0, pm: p.pm?.rows?.length ? p.pm.publishedAtMs || 0 : 0 } : null);
+const okFor = (key, sub) => !!(key && sub?.ok?.atMs && sub.ok.rec === key.rec && sub.ok.pm === key.pm);
+function okHtml() {
+  const on = okFor(planKey(G.plan), G.submit), old = !on && G.submit?.ok?.atMs;
+  return `<div class="gd-row">${old ? '<span class="gd-warn">일지가 새로 공개됐어요. 다시 확인해 주세요.</span>' : ""}
+    <button type="button" class="gd-chk ${on ? "on" : ""}" id="gdOk" aria-pressed="${on}"><i>${on ? "✓" : ""}</i><span>${on ? `확인했어요 · ${esc(fmtMs(G.submit.ok.atMs))}` : "확인 · 이상 없음"}</span></button></div>`;
+}
+function bindOk(me) {
+  $("#gdOk", root)?.addEventListener("click", async (e) => {
+    const b = e.currentTarget, key = planKey(G.plan), on = !okFor(key, G.submit);
+    const data = { done: !!G.submit?.done, name: me.name, ok: on ? { atMs: Date.now(), ...key } : { atMs: 0, rec: 0, pm: 0 } };
+    b.disabled = true;
+    try { await setDoc(doc(db, "guidanceSubmit", me.id), data, { merge: true }); G.submit = { ...G.submit, ...data }; toast(on ? "이상 없음으로 확인했어요." : "확인을 풀었어요."); drawMine(); }
+    catch (err) { showError(err, "지도 일지 확인"); b.disabled = false; }
   });
 }
 
@@ -272,7 +305,7 @@ function bindSubmit(me) {
     const done = !G.submit?.done;
     await flushSave(me);
     const data = { done, atMs: Date.now(), name: me.name, count: countOf(G.days).slots };
-    try { await setDoc(doc(db, "guidanceSubmit", me.id), data); G.submit = data; toast(done ? "입력 완료로 표시했어요." : "입력 완료를 풀었어요."); drawMine(); homeTip(); }
+    try { await setDoc(doc(db, "guidanceSubmit", me.id), data, { merge: true }); G.submit = { ...(G.submit?.ok ? { ok: G.submit.ok } : {}), ...data }; toast(done ? "입력 완료로 표시했어요." : "입력 완료를 풀었어요."); drawMine(); homeTip(); }
     catch (e) { showError(e, "입력 완료"); }
   });
 }
@@ -403,9 +436,13 @@ export async function renderGuidanceAdmin(el) {
     A.pubRun = null;
     if (A.cfg.publishedRunId && A.cfg.publishedRunId !== A.cfg.lastRunId) { const r = await getDoc(doc(db, "guidanceRuns", A.cfg.publishedRunId)); if (r.exists()) A.pubRun = { id: r.id, ...r.data() }; }
     await loadPmAdmin();
+    await loadPubs();
   } catch (e) { showError(e, "지도 일지 불러오기"); el.innerHTML = `<div class="card">불러오지 못했어요. Firestore 규칙이 배포됐는지 확인해 주세요.</div>`; return; }
   drawAdmin();
 }
+
+/** 선생님마다 지금 공개된 일지 (제출 현황 '확인' 칸) */
+export async function loadPubs() { A.pubs = Object.fromEntries((await getDocs(collection(db, "guidancePlan"))).docs.map((d) => [d.id, planKey(d.data())])); }
 
 /** 공개한 생기부 일지(없으면 마지막 배정) — 제시문·MMI·논술 일지가 피할 시간 */
 export const mainRef = () => (A.cfg?.publishedRunId ? (A.run?.id === A.cfg.publishedRunId ? A.run : A.pubRun) : A.run);
@@ -433,16 +470,19 @@ function ctxForCheck(cfg) {
 export function drawAdmin() {
   const el = A.el, cfg = A.cfg, ts = teacherList();
   const doneN = ts.filter((t) => t.staff && A.subs[t.staff.id]?.done).length;
+  const pubT = ts.filter((t) => t.staff && A.pubs?.[t.staff.id]), okN = pubT.filter((t) => okFor(A.pubs[t.staff.id], A.subs[t.staff.id])).length;
+  const okCell = (t) => { const k = t.staff && A.pubs?.[t.staff.id], s = t.staff && A.subs[t.staff.id]; return !k ? '<span class="muted">-</span>' : okFor(k, s) ? `<span class="gd-ok" title="${esc(fmtMs(s.ok.atMs))}">✓ 확인</span>` : '<span class="muted">아직</span>'; };
   el.innerHTML = `<div class="gd">
-    <div class="card"><h3>지도 일지</h3><p class="gd-lead muted">수당 서류용 지도 시간 배정이에요. 실제 모의면접 일정·기록은 쓰지 않아요. 순서: 선생님 불가시간 입력 → 설정 확인 → [시간 배정] → 검사 0건 확인 → [AI 내용 작성] → [공개]</p>
+    <div class="card"><h3>지도 일지</h3><p class="gd-lead muted">수당 서류용 지도 시간 배정이에요. 실제 모의면접 일정·기록은 쓰지 않아요. 순서: 선생님 불가시간 입력 → 설정 확인 → [시간 배정] → 검사 0건 확인 → [AI 내용 작성] → [공개] → 선생님 확인</p>
       <div class="tabs sub" id="gdView" style="margin:10px 0 0;background:var(--bg,#f3f4f6);max-width:100%;overflow-x:auto"><button type="button" data-gdv="rec" class="${A.view === "rec" ? "active" : ""}">생기부 기반 면접</button><button type="button" data-gdv="pm" class="${A.view === "pm" ? "active" : ""}">제시문·MMI·논술</button></div>
       <p class="muted" style="margin:6px 0 0">두 일지는 기간·양식·내용이 따로예요. 불가시간과 서명은 같이 쓰고, 시간은 서로 겹치지 않게 배정돼요.</p></div>
     <div class="card"><div class="gd-row"><h3 style="margin:0">1. 제출 현황</h3><span class="${doneN === ts.length ? "gd-ok" : "gd-warn"}">${doneN} / ${ts.length}명 입력 완료</span>
+      ${pubT.length ? `<span class="${okN === pubT.length ? "gd-ok" : "gd-warn"}" id="gdOkN">${okN} / ${pubT.length}명 확인</span>` : ""}
       <span class="spacer" style="flex:1"></span><label class="gd-row"><input type="checkbox" id="gdColl" ${cfg.collecting ? "checked" : ""}> 선생님 입력 받기</label></div>
-      <div class="table-wrap"><table><thead><tr><th>선생님</th><th class="n">불가 날짜</th><th class="n">불가 칸</th><th>입력 완료</th><th>서명</th><th>마지막 수정</th><th></th></tr></thead><tbody>
+      <div class="table-wrap gd-sub"><table><thead><tr><th>선생님</th><th>불가시간</th><th>입력</th><th>서명</th><th>확인</th><th class="lt">마지막 수정</th><th></th></tr></thead><tbody>
       ${ts.map((t) => { const u = unOfName(t.name), s = t.staff && A.subs[t.staff.id], c = countOf(u?.days); const last = Math.max(0, u?.updatedAtMs || 0, s?.atMs || 0);
-        return `<tr><td><b>${esc(t.name)}</b>${t.staff ? "" : ' <span class="gd-bad">계정 없음</span>'}</td><td class="n">${c.days}일</td><td class="n">${c.slots}칸</td><td>${s?.done ? '<span class="gd-ok">✓ 완료</span>' : '<span class="muted">아직</span>'}</td><td data-gdsg="${esc(t.name)}">${signOfName(t.name) ? '<span class="gd-ok">✓ 넣음</span>' : '<span class="muted">아직</span>'}</td><td>${esc(fmtMs(last))}</td>
-        <td><button type="button" class="btn-sm" data-gdsee="${esc(t.name)}">달력 보기</button></td></tr>`; }).join("")}
+        return `<tr><td><b>${esc(t.name)}</b>${t.staff ? "" : ' <span class="gd-bad">계정 없음</span>'}</td><td>${c.days}일<span class="w"> · ${c.slots}칸</span></td><td>${s?.done ? '<span class="gd-ok">✓ 완료</span>' : '<span class="muted">아직</span>'}</td><td data-gdsg="${esc(t.name)}">${signOfName(t.name) ? '<span class="gd-ok">✓ 넣음</span>' : '<span class="muted">아직</span>'}</td><td data-gdok="${esc(t.name)}">${okCell(t)}</td><td class="lt">${esc(fmtMs(last))}</td>
+        <td><button type="button" class="btn-sm" data-gdsee="${esc(t.name)}">달력</button></td></tr>`; }).join("")}
       </tbody></table></div>
       <p class="muted">'계정 없음'인 선생님은 배정표 이름과 같은 이름의 교사 계정이 없어 입력·공개를 못 받아요 (② 교사 계정에서 이름 확인).</p></div>
     ${A.view === "pm" ? pmHtml() : `${settingsHtml(cfg)}
@@ -731,6 +771,7 @@ async function publish() {
     await setDoc(doc(db, "guidanceRuns", r.id), { status: "published", publishedAtMs: now }, { merge: true });
     await setDoc(doc(db, "config", "guidance"), { publishedRunId: r.id, publishedAtMs: now }, { merge: true });
     A.cfg.publishedRunId = r.id; A.cfg.publishedAtMs = now; A.pubRun = r;
+    await loadPubs();
     toast("공개했어요. 선생님들이 지도 일지를 내려받을 수 있어요.", "ok", 6000);
     drawAdmin();
   } catch (e) { showError(e, "공개"); }

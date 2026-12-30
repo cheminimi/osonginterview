@@ -385,9 +385,9 @@ export function isPmUniv(st, u, groups = pmGroups()) {
   return PM_FMT.test(f) || groups.some((g) => g.kind !== "논술" && g.students[0].no === String(st?.studentNo) && g.extra.split(",").some((x) => x.trim() && sameUniv(x.trim(), u.univ)));
 }
 const recFmt = (f) => String(f || "").split("+").map((x) => x.trim()).filter((x) => x && !PM_FMT.test(x)).join("+");
-// 학생 한 명의 지원 정보 (생기부 기반으로 면접 보는 대학 모두 · 1차 불합격 뺌) — 지도 일지 '지원정보'·'면접유형' 칸
+// 학생 한 명의 지원 정보 (생기부 기반으로 면접 보는 대학 모두 · 1차 불합격 뺌, 모두 불합격이면 지도할 때 지원했던 대학 그대로 — 2026-12-30) — 지도 일지 '지원정보'·'면접유형' 칸
 export function studentInfo(st) {
-  const all = (st?.universities || []).filter((u) => !announceFailed(u)), rec = all.filter((u) => !isPmUniv(st, u)), us = rec.length ? rec : all;
+  const every = st?.universities || [], live = every.filter((u) => !announceFailed(u)), all = live.length ? live : every, rec = all.filter((u) => !isPmUniv(st, u)), us = rec.length ? rec : all;
   const univ = us.map((u) => [univName(u.univ) || u.univ, u.dept].filter(Boolean).join(" ")).filter(Boolean);
   const fm = [...new Set(us.map((u) => recFmt(u.format)).filter(Boolean))];
   return { univ: [...new Set(univ)].join(", "), type: fm.join(", ") || st?.track || "" };
